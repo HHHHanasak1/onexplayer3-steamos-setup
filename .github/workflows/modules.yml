@@ -124,5 +124,15 @@ jobs:
           # "<module> <kernel>": kernels whose xe driver has the fix itself, so the apply script does not look for that module
           grep -v " $K\$" /tmp/rel/not-needed.txt > out/not-needed.txt || true
           while read -r m; do if [ -n "$m" ]; then echo "$m $K"; fi; done < out/not-needed >> out/not-needed.txt
-          gh release upload "$TAG" --clobber $(for k in $kos; do echo "out/$k"; done) out/SHA256SUMS out/index.txt out/not-needed.txt
+          # --clobber deletes the old asset before the upload, and an upload stops at the first failure: modules first,
+          # then each list on its own, so a failed upload cannot take SHA256SUMS or index.txt with it.
+          # GitHub refuses an empty file (HTTP 400 Bad Content-Length): an empty not-needed.txt is removed instead.
+          gh release upload "$TAG" --clobber $(for k in $kos; do echo "out/$k"; done)
+          gh release upload "$TAG" --clobber out/SHA256SUMS
+          gh release upload "$TAG" --clobber out/index.txt
+          if [ -s out/not-needed.txt ]; then
+            gh release upload "$TAG" --clobber out/not-needed.txt
+          elif gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx not-needed.txt; then
+            gh release delete-asset "$TAG" not-needed.txt -y
+          fi
           cat /tmp/new.sums out/not-needed.txt
