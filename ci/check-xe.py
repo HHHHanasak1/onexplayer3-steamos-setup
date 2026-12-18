@@ -69,14 +69,21 @@ def elf_symbols(path):
 
 
 def signatures(source):
-    text = open(source).read()
-    offsets = {m[1].lower(): int(m[2], 0) for m in re.finditer(r'#define (\w+)_SIGNATURE_OFFSET\s+(0x[0-9a-fA-F]+|\d+)', text)}
+    """[(function, [(name, offset, bytes), ...]), ...]: each entry is one accepted layout, all of its signatures must
+    match. xe_vma_ops_alloc has one offset (ALLOC_SIGNATURE_OFFSET), xe_vma_ops_fini a table of layouts (fini_layouts)."""
+    text = re.sub(r'/\*.*?\*/|//[^\n]*', '', open(source).read(), flags=re.S)
+    sigs = {}
     for m in re.finditer(r'static const u8 (\w+)_signature\[\]\s*=\s*\{(.*?)\};', text, re.S):
-        name = m[1]
-        body = re.sub(r'/\*.*?\*/|//[^\n]*', '', m[2], flags=re.S)
-        sig = bytes(int(b, 0) for b in re.findall(r'0x[0-9a-fA-F]+', body))
-        function = {'alloc': 'xe_vma_ops_alloc', 'fini': 'xe_vma_ops_fini'}[name.split('_')[0]]
-        yield name, function, offsets[name], sig
+        sigs[m[1]] = bytes(int(b, 0) for b in re.findall(r'0x[0-9a-fA-F]+', m[2]))
+    alloc = re.search(r'#define ALLOC_SIGNATURE_OFFSET\s+(0x[0-9a-fA-F]+|\d+)', text)
+    layouts = re.search(r'fini_layouts\[\]\s*=\s*\{(.*?)\};', text, re.S)
+    if 'alloc' not in sigs or 'fini_free' not in sigs or 'fini_free2' not in sigs or not alloc or not layouts:
+        sys.exit(f'{source}: signatures, ALLOC_SIGNATURE_OFFSET or fini_layouts not found')
+    result = [('xe_vma_ops_alloc', [('alloc', int(alloc[1], 0), sigs['alloc'])])]
+    for entry in re.findall(r'\{([^{}]*)\}', layouts[1]):
+        free, free2 = (int(v, 0) for v in re.findall(r'0x[0-9a-fA-F]+|\d+', entry))
+        result.append(('xe_vma_ops_fini', [('fini_free', free, sigs['fini_free']), ('fini_free2', free2, sigs['fini_free2'])]))
+    return result
 
 
 def main():
@@ -84,24 +91,29 @@ def main():
     symvers = sys.argv[4] if len(sys.argv) > 4 else None
     data, symbols = elf_symbols(xe)
     ok = True
-    vma_ok = True
-    found = 0
-    for name, function, offset, sig in signatures(vmafix):
-        found += 1
+    matched = {}   # function -> True once one of its layouts matches completely
+    layouts = signatures(vmafix)
+    for function, sigs in layouts:
+        matched.setdefault(function, False)
         if function not in symbols:
             print(f'xevmafix: {function} missing from xe.ko')
-            vma_ok = False
             continue
         start, size = symbols[function]
-        got = data[start + offset:start + offset + len(sig)]
-        if offset + len(sig) > size or got != sig:
-            print(f'xevmafix: {name} differs at {function}+{offset:#x}: expected {sig.hex(" ")}, got {got.hex(" ")}')
-            vma_ok = False
-        else:
-            print(f'xevmafix: {name} matches at {function}+{offset:#x}')
-    if found < 3:
-        print(f'xevmafix: only {found} signatures parsed from {vmafix}')
+        layout_ok = True
+        for name, offset, sig in sigs:
+            got = data[start + offset:start + offset + len(sig)]
+            if offset + len(sig) > size or got != sig:
+                print(f'xevmafix: {name} differs at {function}+{offset:#x}: expected {sig.hex(" ")}, got {got.hex(" ")}')
+                layout_ok = False
+            else:
+                print(f'xevmafix: {name} matches at {function}+{offset:#x}')
+        matched[function] |= layout_ok
+    if len(layouts) < 2:
+        print(f'xevmafix: only {len(layouts)} layouts parsed from {vmafix}')
         ok = False
+    vma_ok = all(matched.values())
+    print('xevmafix: ' + ('a layout matches in every function' if vma_ok else
+                          'no layout matches in ' + ', '.join(f for f, m in matched.items() if not m)))
     vma_not_needed = False
     if not vma_ok:
         if 'xe_vma_ops_alloc' in symbols and 'xe_vma_ops_fini' in symbols and vma_ops_use_kvmalloc(xe):

@@ -29,11 +29,20 @@ static const u8 alloc_signature[] = {
 static const u8 fini_free_signature[] = {
 	0x48, 0x8b, 0x7d, 0x30, 0xe8,
 };
-#define FINI_FREE_SIGNATURE_OFFSET 0x77
 static const u8 fini_free2_signature[] = {
 	0x48, 0x8b, 0x7d, 0x78,
 };
-#define FINI_FREE2_SIGNATURE_OFFSET 0x80
+
+/*
+ * Where xe_vma_ops_fini loads the two per-tile op arrays for kfree. Only the code before them moves between
+ * kernels; the struct offsets in the signatures stay. ci/check-xe.py reads this table.
+ */
+static const struct fini_layout {
+	unsigned long free_offset, free2_offset;
+} fini_layouts[] = {
+	{ 0x77, 0x80 },	/* 7.2.7 - 7.3.5 */
+	{ 0x76, 0x7f },	/* 7.3.9: the SVM prefetch loop calls xe_vma_svm_prefetch_ranges_fini */
+};
 
 static LLIST_HEAD(deferred_frees);
 
@@ -123,6 +132,17 @@ static bool code_matches(unsigned long function, unsigned long offset, const u8 
 	return !memcmp((const void *)(function + offset), expected, length);
 }
 
+static bool fini_matches(unsigned long function)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(fini_layouts); i++)
+		if (code_matches(function, fini_layouts[i].free_offset, fini_free_signature, sizeof(fini_free_signature)) &&
+		    code_matches(function, fini_layouts[i].free2_offset, fini_free2_signature, sizeof(fini_free2_signature)))
+			return true;
+	return false;
+}
+
 static bool is_endbr64(unsigned long address)
 {
 	static const u8 endbr64[] = { 0xf3, 0x0f, 0x1e, 0xfa };
@@ -168,8 +188,7 @@ static int __init xevmafix_init(void)
 		return -ENOENT;
 	}
 	if (!code_matches(alloc_address, ALLOC_SIGNATURE_OFFSET, alloc_signature, sizeof(alloc_signature)) ||
-	    !code_matches(fini_address, FINI_FREE_SIGNATURE_OFFSET, fini_free_signature, sizeof(fini_free_signature)) ||
-	    !code_matches(fini_address, FINI_FREE2_SIGNATURE_OFFSET, fini_free2_signature, sizeof(fini_free2_signature))) {
+	    !fini_matches(fini_address)) {
 		pr_err("xevmafix: xe code does not match the expected build, refusing\n");
 		return -EINVAL;
 	}

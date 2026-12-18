@@ -49,7 +49,7 @@ mkdir -p ~/xevmafix-build && cp xevmafix.c Makefile ~/xevmafix-build/ && ./build
 
 A module placed next to the script as `xevmafix-<kernel>.ko` is used instead of the download.
 
-If a new kernel changes those two functions, the byte check refuses to load and the offsets in `xevmafix.c` need a look.
+If a new kernel changes those two functions, the byte check refuses to load and the offsets in `xevmafix.c` need a look. When only the code in front of the two frees in `xe_vma_ops_fini` moves (7.3.9), a new row in `fini_layouts` is enough.
 
 ## Upstream
 
