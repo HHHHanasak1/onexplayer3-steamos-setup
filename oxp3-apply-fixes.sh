@@ -9,7 +9,12 @@
 #         Steam Performance panel's per-game refresh-rate selector).
 # 20261221: new step 17, patched gamescope 3.17.2 (HDR games scanned out without composition). The patched gamescope
 #         and mangoapp (now also redrawing at most 30 times a second) are downloaded from the steamos-intel-overlay-
-#         fixes release instead of this repo's archive.
+#         fixes release instead of this repo's archive. Volume keys (step 4): a udev rule sets atkbd force_release instead
+#         of the evdev proxy. Steps 2 (xe enable_dsb=0) and 11 (DMC v2.20) are removed: kernel 7.3 needs neither; apply
+#         removes their files. Step 1 uses nvme.quirks=<VID:DID>:^simple_suspend (this SSD only) instead of
+#         nvme.noacpi=1. Step 5: our capability map is oxp3_fixpack (oxp3 is InputPlumber's own Type 3 map) and the
+#         config is used on InputPlumber 0.83 and later, with a fallback to the stock config if the controller does not
+#         come up.
 # 20261114: SteamOS main 20261113.101 moves to kernel 7.3.1 (linux-neptune-73) and the 3.10 repositories. CI now builds
 #         xevmafix / xehdrfix for every kernel from 7.2 on in the main and 3.10 repositories (builds for 7.3.1-valve1-1
 #         and 7.3.1-valve2-1); the script needs no change for that.
@@ -123,23 +128,27 @@
 #         key that went silent after a foreign tool overwrote the MCU table.
 OXP3_FIXES_VERSION="20261114"
 TESTED_STEAMOS_BUILD="20261113.101"
-TESTED_KERNEL_PREFIX="7.3.1-valve2"
+TESTED_KERNEL_PREFIX="7.3.9-valve"
 # ============================================================================
 # ONEXPLAYER 3 fix re-applier  (SteamOS 3.10, Intel Panther Lake, xe)
 # Purpose:
 #   SteamOS updates may overwrite /etc changes. This script re-applies every fix below (idempotent). Files that root
 #   services run or load are kept root-owned in /var/lib/oxp3-fix:
-#     1) kernel param nvme.noacpi=1 (only for the Predator GM7 / 1dee:1602 SSD) - NVMe not resuming from s2idle
-#     2) xe enable_dsb=0 - silence the per-frame xe DSB error flood under gamescope
+#     1) kernel param nvme.quirks=<VID:DID>:^simple_suspend (only for the Predator GM7 / 1dee:1602 SSD) - NVMe not
+#        resuming from s2idle; it turns off the simple suspend that ACPI StorageD3 selects, for this SSD only
+#     2) [removed 20261221] xe enable_dsb=0 - kernel 7.3 no longer floods the log with DSB errors; apply removes the file
 #     3) gamescope known-display lua - HDR with PQ output while xehdrfix (step 16) is loaded, otherwise the gamma-2.2
 #        path (stock xe blanks or freezes the panel with PQ), plus registers the panel's real 30-144Hz continuous VRR so the Steam Performance
 #        panel's per-game refresh-rate selector actually has more than one option
-#     4) volume-key fix service - the EC drops key releases; an evdev proxy synthesises them
+#     4) volume keys - the EC drops key releases; a udev rule has the atkbd driver send the release right after each
+#        press (force_release, the same as systemd's hwdb entry for this model from 262.2 on). Replaces the evdev proxy
 #     5) InputPlumber composite device + capability map - Home/Console/Keyboard keys, back paddles as L4/R4, single virtual gamepad
 #        (paddles rely on the in-kernel hid-oxp driver; this script only re-asserts its sysfs state, it never writes the MCU directly).
 #        With InputPlumber 0.78 it runs as a patched 0.78.0 build (gyro/ in the repo, binary in the release archive) that
 #        also reads the controller connector (1a86:fe02) and its G-key; a launcher falls back to the stock binary if the
-#        build cannot run. On 0.83 step 5 writes a copy of 0.83's own OXP3 config with map oxp3 and the dock's keyboard;
+#        build cannot run. On 0.83 and later step 5 writes a copy of 0.83's own OXP3 config with its own map
+#        (oxp3_fixpack) and the dock's keyboard, and falls back to InputPlumber's own config if the controller does not
+#        come up with it;
 #        on other versions it leaves InputPlumber's config alone
 #        (--revert also disables inputplumber.service, as SteamOS ships it)
 #     6) battery percentage clamp service - the gauge over-reports right after a full charge (103 %); a root service
@@ -152,8 +161,8 @@ TESTED_KERNEL_PREFIX="7.3.1-valve2"
 #        readable copies (2 s while idle) of the package and GPU (PP1) energy counters, which the kernel keeps root-only (CVE-2020-8694), and
 #        a patched mangoapp (from steamos-intel-overlay-fixes, sha256 pinned) reads GPU power from PP1 and the GPU
 #        temperature from the package sensor, because the integrated xe GPU has no hwmon device
-#    11) display firmware DMC v2.20 - newer DMC releases (v2.36 in upstream linux-firmware, which SteamOS ships from
-#        20261015.1000 on) cap the frame rate at 70-80 fps with VRR; v2.20 goes into /usr/lib/firmware/updates
+#    11) [removed 20261221] display firmware DMC v2.20 - the VRR cap came from the kernel's DC balance, which kernel 7.3
+#        keeps off; apply removes the v2.20 override so SteamOS's own DMC loads
 #    12) speakers silent after boot or resume - the jack detection briefly reports headphones and PipeWire keeps the
 #        Headphones profile; a user unit re-selects the Speaker profile when the jack is empty (only on that mismatch).
 #        When WirePlumber failed to enable the UCM device (codec not ready at boot) it restarts WirePlumber, and a card
@@ -182,7 +191,7 @@ TESTED_KERNEL_PREFIX="7.3.1-valve2"
 #   ./oxp3-apply-fixes.sh --mcu-restore  [DANGEROUS] raw-writes MCU button-table page 3 (Home/Xbox) to factory values, asks to confirm.
 #                                        Use ONLY if Home/Xbox are already dead. A wrong write can kill chassis keys for good and
 #                                        cannot be read back or verified. Normal users must NOT run this. No other option writes the MCU.
-#   flags: --yes (-y) no confirmation prompt | --force-nvme apply nvme.noacpi=1 on any SSD
+#   flags: --yes (-y) no confirmation prompt | --force-nvme apply the NVMe quirk to the installed SSD, whatever it is
 #          --force skip the device/OS guards and the InputPlumber/BIOS version checks (also writes our InputPlumber
 #          config on any InputPlumber version)
 #          --force-panel apply step 13 on any BIOS
@@ -200,7 +209,7 @@ for a in "$@"; do
         --revert) MODE="--revert" ;;
         --mcu-restore) MODE="--mcu-restore" ;;  # DANGEROUS: restore MCU button page 3 (Home/Xbox)
         --force) FORCE=1 ;;            # skip DMI + OS guards and the InputPlumber/BIOS version checks
-        --force-nvme) FORCE_NVME=1 ;;  # apply nvme.noacpi=1 regardless of SSD model
+        --force-nvme) FORCE_NVME=1 ;;  # apply the NVMe quirk regardless of SSD model
         --force-panel) FORCE_PANEL=1 ;;
         --yes|-y) ASSUME_YES=1 ;;      # no confirmation prompt
         --no-wifi) ;;                  # accepted and ignored: the Wi-Fi firmware step was removed in 20261114
@@ -228,13 +237,14 @@ FW_OLD_CACHE="$USER_HOME/.cache/oxp3-fix"      # its user-writable location up t
 GRUB_D_FILE=/etc/default/grub.d/oxp3-nvme.cfg
 SPLITLOCK_FILE=/etc/default/grub.d/oxp3-splitlock.cfg
 SLS_TRACE_DIR=/var/lib/steamos-log-submitter/pending/trace
-MODPROBE_FILE=/etc/modprobe.d/xe-oxp3.conf
+MODPROBE_FILE=/etc/modprobe.d/xe-oxp3.conf                   # old step 2 (xe enable_dsb=0), removed by apply
 LUA_DIR="$USER_HOME/.config/gamescope/scripts"
 LUA_HDR="$LUA_DIR/98-oxp3-oled-hdr.lua"
 LUA_NOHDR="$LUA_DIR/99-oxp3-nohdr.lua"
 LUA_NOHDR_BAK="$USER_HOME/oxp3-nohdr.lua.disabled"
 EFI_GRUB_CFG=/efi/EFI/steamos/grub.cfg
-VOLKEY_PY="$ROOT_DIR/oxp3-volkey-fix.py"
+VOLKEY_RULE=/etc/udev/rules.d/59-oxp3-volume-keys.rules       # step 4: atkbd force_release for the volume keys
+VOLKEY_PY="$ROOT_DIR/oxp3-volkey-fix.py"                     # the old evdev proxy (before 20261221), removed by apply
 VOLKEY_UNIT=/etc/systemd/system/oxp3-volkey-fix.service
 BATT_SH="$ROOT_DIR/oxp3-battery-clamp.sh"
 BATT_UNIT=/etc/systemd/system/oxp3-battery-clamp.service
@@ -268,15 +278,17 @@ XEVMA_UNIT=/etc/systemd/system/oxp3-xevmafix.service
 XEHDR_KO="$ROOT_DIR/xehdrfix-$(uname -r).ko"
 XEHDR_UNIT=/etc/systemd/system/oxp3-xehdrfix.service
 XEHDR_FLAG=/sys/module/xehdrfix/parameters/counters             # the step 3 lua sends PQ only while this exists
-DMC_NAME=i915/xe3lpd_dmc.bin                                 # the Panther Lake display controller firmware
-DMC_OVERRIDE=/usr/lib/firmware/updates/$DMC_NAME.zst         # firmware/updates takes precedence over the packaged file
-DMC_SHA256="150eaa60a776e489f69e6f334d4c12216c0d686f3a53ac2228d0a6ce48f8add9"   # v2.20 (.zst) from linux-firmware-neptune 20260910
+# old step 11: the DMC v2.20 override this script used to install; apply removes it (only this exact file)
+DMC_NAME=i915/xe3lpd_dmc.bin
+DMC_OVERRIDE=/usr/lib/firmware/updates/$DMC_NAME.zst
+DMC_SHA256="150eaa60a776e489f69e6f334d4c12216c0d686f3a53ac2228d0a6ce48f8add9"
 AUDIO_SH="$USER_HOME/oxp3-fix/oxp3-audio-route.sh"          # in /home, survives updates
 AUDIO_UNIT="$USER_HOME/.config/systemd/user/oxp3-audio-route.service"   # user unit, in /home too
 AUDIO_RESUME_UNIT=/etc/systemd/system/oxp3-audio-resume.service  # runs the user unit again after every resume
 AUDIO_USER="$(stat -c %U "$USER_HOME" 2>/dev/null || id -un)"
 IP_YAML=/etc/inputplumber/devices.d/50-onexplayer_3.yaml
-IP_CAPMAP=/etc/inputplumber/capability_maps.d/onexplayer_type3.yaml   # id oxp3: Home key -> Guide   # InputPlumber 0.78 override dir is devices.d
+IP_CAPMAP=/etc/inputplumber/capability_maps.d/oxp3_fixpack.yaml   # id oxp3_fixpack: Home key -> Steam menu
+IP_CAPMAP_OLD=/etc/inputplumber/capability_maps.d/onexplayer_type3.yaml   # before 20261221: same file name and id (oxp3) as InputPlumber's own Type 3 map
 # patched InputPlumber (step 5, everyone; the file names still carry "gyro" from when only the gyro step used it)
 GYRO_DIR="$USER_HOME/oxp3-fix"                               # the opt-in markers below (user files)
 IPF_BIN="$ROOT_DIR/inputplumber-oxp3-gyro"                  # patched InputPlumber 0.78.0 (source: gyro/ in the repo)
@@ -310,8 +322,9 @@ SDTDP_OFF_FILE="$GYRO_DIR/sdtdp.declined"
 
 # ---- desired contents ------------------------------------------
 GRUB_D_CONTENT=$(cat <<'EOT'
-# nvme.noacpi=1: Predator GM7 fails to resume from s2idle via ACPI simple-suspend. Revert: rm this file, run update-grub
-GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} nvme.noacpi=1"
+# The Predator GM7 SSD does not come back from s2idle when ACPI StorageD3 makes the nvme driver use simple suspend.
+# nvme.quirks turns simple suspend off for this SSD only (VID:DID). Revert: rm this file, run update-grub
+GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} __NVME_ARG__"
 EOT
 )
 
@@ -320,15 +333,6 @@ SPLITLOCK_CONTENT=$(cat <<'EOT'
 # queued by steamos-log-submitter). SteamOS does not slow split locks down anyway (kernel.split_lock_mitigate=0).
 # Revert: rm this file, run update-grub, reboot
 GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} split_lock_detect=off"
-EOT
-)
-
-MODPROBE_CONTENT=$(cat <<'EOT'
-# OXP3 (ONEXPLAYER 3, Panther Lake / xe) final config, 2026-09-06.
-# enable_dsb=0: stops the per-frame "[CRTC:152:pipe A] DSB 0 poll error" flood seen whenever gamescope drives the eDP panel.
-# Not related to the suspend fix (that is nvme.noacpi=1 in /etc/default/grub.d/oxp3-nvme.cfg). xe is not in the initramfs; takes effect on next boot.
-# Revert: sudo rm /etc/modprobe.d/xe-oxp3.conf && reboot
-options xe enable_dsb=0
 EOT
 )
 
@@ -421,150 +425,15 @@ info("oxp3: registered OXP3 SDC OLED with " .. (oxp3_xehdrfix and "PQ" or "gamma
 EOT
 )
 
-VOLKEY_PY_CONTENT=$(cat <<'EOT'
-#!/usr/bin/python3
-"""
-OXP3 volume-key fix for the ONEXPLAYER 3
-
-Problem:
-  The EC drops key-release (break) scancodes for KEY_VOLUMEUP/KEY_VOLUMEDOWN, so the kernel
-  keeps the key "held" (value=2 repeats) and Steam/X keep stepping the volume.
-
-Approach:
-  Grab the raw device, create a mirroring uinput device (no EV_REP), forward everything unchanged
-  except the two volume keys: every make (value 1 or 2) becomes an immediate press+release pulse;
-  the raw release events are dropped.
-
-Usage:  oxp3-volkey-fix.py [--device /dev/input/eventN] [--verbose]
-  By default the device is found by name "AT Translated Set 2 keyboard"; if it disappears the script waits and reconnects.
-"""
-import argparse
-import os
-import sys
-import time
-
-import evdev
-from evdev import InputDevice, UInput, ecodes as e
-
-SRC_NAME = "AT Translated Set 2 keyboard"
-FIXED_KEYS = {e.KEY_VOLUMEUP, e.KEY_VOLUMEDOWN}
-VDEV_NAME = "OXP3 EC keys (volkey fix)"
-
-
-def log(msg):
-    print(msg, flush=True)
-
-
-def _on_term(signum, frame):
-    raise SystemExit(0)   # unwinds through run_once's finally: ungrab + close
-
-
-import signal
-signal.signal(signal.SIGTERM, _on_term)
-signal.signal(signal.SIGINT, _on_term)
-
-
-def find_device(path_hint=None):
-    if path_hint:
-        return InputDevice(path_hint)
-    for p in sorted(evdev.list_devices()):
-        d = InputDevice(p)
-        if d.name == SRC_NAME and d.name != VDEV_NAME:
-            return d
-        d.close()
-    return None
-
-
-def run_once(path_hint, verbose):
-    dev = find_device(path_hint)
-    if dev is None:
-        return False
-    log(f"source: {dev.path} '{dev.name}' (bus {dev.info.bustype:#x} vendor {dev.info.vendor:#x} product {dev.info.product:#x})")
-    # Mirror capabilities except EV_SYN/EV_FF/EV_REP (no EV_REP => the kernel will not autorepeat our virtual keys).
-    ui = UInput.from_device(dev, name=VDEV_NAME, vendor=0x1d50, product=0x0003, version=1,
-                            filtered_types=(e.EV_SYN, e.EV_FF, e.EV_REP))
-    log(f"virtual: {ui.device.path} '{VDEV_NAME}'")
-    time.sleep(0.3)          # let udev/libinput/gamescope pick the new device up before we steal the old one
-    dev.grab()
-    log("grabbed source device; forwarding")
-    pulses = 0
-    dropped = 0
-    try:
-        for ev in dev.read_loop():
-            if ev.type == e.EV_KEY and ev.code in FIXED_KEYS:
-                if ev.value in (1, 2):
-                    ui.write(e.EV_KEY, ev.code, 1)
-                    ui.syn()
-                    ui.write(e.EV_KEY, ev.code, 0)
-                    ui.syn()
-                    pulses += 1
-                    if verbose:
-                        log(f"pulse {e.KEY[ev.code]} (raw value {ev.value})")
-                else:
-                    dropped += 1
-                    if verbose:
-                        log(f"drop raw release {e.KEY[ev.code]}")
-                continue
-            if ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
-                ui.syn()
-                continue
-            if ev.type in (e.EV_MSC, e.EV_LED, e.EV_REP):
-                continue     # scancodes/LED state are not needed on the mirror
-            ui.write(ev.type, ev.code, ev.value)
-    except OSError as ex:
-        log(f"source device gone ({ex}); pulses={pulses} dropped={dropped}")
-    finally:
-        try:
-            dev.ungrab()
-        except Exception:
-            pass
-        dev.close()
-        ui.close()
-    return True
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--device", help="source event device (default: find by name)")
-    ap.add_argument("--verbose", action="store_true")
-    args = ap.parse_args()
-    while True:
-        try:
-            if not run_once(args.device, args.verbose):
-                log(f"waiting for '{SRC_NAME}'...")
-                time.sleep(2)
-                continue
-        except PermissionError as ex:
-            log(f"permission error: {ex} (run as root)")
-            sys.exit(1)
-        time.sleep(1)
-
-
-if __name__ == "__main__":
-    main()
-EOT
-)
-
-VOLKEY_UNIT_CONTENT=$(cat <<'EOT'
-[Unit]
-Description=OXP3 volume keys fix (synthesize releases lost by the EC on the i8042 keyboard)
-After=systemd-udevd.service
-Wants=systemd-udevd.service
-# Must grab event4 BEFORE the graphical session (gamescope/Steam) and powerbuttond, otherwise they
-# bind the raw device and ignore the virtual device's volume keys (mid-session hotplug is not wired in).
-Before=display-manager.service sddm.service
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/python3 __VOLKEY_PY__
-Restart=always
-RestartSec=2
-# needs root: EVIOCGRAB on /dev/input/event* and /dev/uinput
-User=root
-Nice=-5
-
-[Install]
-WantedBy=multi-user.target
+VOLKEY_RULE_CONTENT=$(cat <<'EOT'
+# OXP3 fix pack, step 4: the embedded controller drops the release scancodes of the volume keys, so the key stays
+# "held" and repeats. Same as systemd's hwdb entry for the ONEXPLAYER 3 (60-keyboard.hwdb, systemd 262.2 and later):
+# the atkbd driver sends the release right after each press (force_release). Revert: delete this file and reboot.
+ACTION=="remove", GOTO="oxp3_volume_keys_end"
+KERNEL!="event*", GOTO="oxp3_volume_keys_end"
+DRIVERS=="atkbd", ATTR{[dmi/id]sys_vendor}=="ONE-NETBOOK", ATTR{[dmi/id]product_name}=="ONEXPLAYER 3", \
+  ENV{KEYBOARD_KEY_ae}="!volumedown", ENV{KEYBOARD_KEY_b0}="!volumeup", ENV{.HAVE_HWDB_PROPERTIES}="1"
+LABEL="oxp3_volume_keys_end"
 EOT
 )
 
@@ -575,9 +444,10 @@ BATT_SH_CONTENT=$(cat <<'EOT'
 # The battery gauge ("Intel SR 1", model "SR Real Battery") reports an energy_now above its own energy_full after a
 # full charge (seen: 92.17 Wh now vs 89.88 Wh full, design 84.55 Wh). Two things then show more than 100 %:
 #   * the ACPI battery driver reports /sys/class/power_supply/BAT0/capacity = 103 (rounded, not clamped because
-#     energy_full is above the design value); Steam reads that through its bundled SDL3 -> 103 % in the Steam UI;
-#   * the performance overlay (mangoapp / MangoHud) computes energy_now / energy_full itself -> 101-103 %.
-# upower is the only reader that clamps.
+#     energy_full is above the design value);
+#   * SteamOS's power service (vpower, behind the Steam UI's battery display) and the performance overlay (mangoapp /
+#     MangoHud) compute energy_now / energy_full themselves without clamping -> 101-103 %.
+# upower and SDL clamp to 100 %.
 #
 # Fix: bind-mount tmpfs files over the sysfs "capacity" and "energy_full" attributes. energy_full is reported as
 # max(kernel energy_full, energy_now) - the value the battery demonstrably holds, the same thing upower does - and
@@ -672,8 +542,7 @@ IP_YAML_CONTENT=$(cat <<'EOT'
 # ONEXPLAYER 3 (Intel Panther Lake) - custom InputPlumber composite device (oxp-debug 2026-09-06)
 # Based on /usr/share/inputplumber/devices/50-onexplayer_apex.yaml (same MCU generation: xpad 045e:028e + WCH 1a86:fe00).
 # Differences vs apex: DMI match = "ONEXPLAYER 3"; phys paths of this board; the "AT Translated Set 2 keyboard" (i8042) source is
-# intentionally NOT included because event4 is grabbed by ~/oxp3-fix/oxp3-volkey-fix.py (volume-key fix) and its
-# virtual mirror "OXP3 EC keys (volkey fix)" must keep feeding gamescope/Steam/powerbuttond directly.
+# intentionally NOT included: its volume keys go to gamescope/Steam/powerbuttond directly (step 4).
 # Target: deck-uhid (virtual Steam Deck controller; what steamos-manager forces for OneXPlayer models). Formerly xbox-elite (apex default
 # controller - what steamos-manager configures for its supported OneXPlayer models). keyboard+mouse targets keep the MCU combos.
 # Revert: sudo systemctl disable --now inputplumber; sudo rm /etc/inputplumber/devices.d/50-onexplayer_3.yaml
@@ -735,7 +604,7 @@ target_devices:
   - mouse
   - keyboard
 
-capability_map_id: oxp3   # custom map: oxp8 + Home(0x24 native "Keyboard" button) -> Guide (see /etc/inputplumber/capability_maps.d/onexplayer_type3.yaml)
+capability_map_id: oxp3_fixpack   # custom map: oxp8 + Home(0x24 native "Keyboard" button) -> Guide (see /etc/inputplumber/capability_maps.d/oxp3_fixpack.yaml)
 EOT
 )
 
@@ -751,13 +620,13 @@ IP_CAPMAP_CONTENT=$(cat <<'EOT'
 #   B2 3F 01 01 1F 80 22 02 01 69 .. (physical LEFT) and .. 23 02 01 6A .. (physical RIGHT); InputPlumber's oxp_hid
 #   decodes them as LeftPaddle1 / RightPaddle1 already in the right order, so unlike the oxp8 map there is NO
 #   LeftPaddle1<->RightPaddle1 swap here (the swap made the OXP3 paddles come out reversed).
-# Install: /etc/inputplumber/capability_maps.d/onexplayer_type3.yaml and set `capability_map_id: oxp3` in
+# Install: /etc/inputplumber/capability_maps.d/oxp3_fixpack.yaml and set `capability_map_id: oxp3_fixpack` in
 #          /etc/inputplumber/devices.d/50-onexplayer_3.yaml, then `sudo systemctl restart inputplumber`.
 # Revert:  delete this file and set capability_map_id back to oxp8.
 version: 1
 kind: CapabilityMap
 name: OneXPlayer 3 (Type 8 + Home remap, paddles unswapped)
-id: oxp3
+id: oxp3_fixpack
 mapping:
   - name: Home key (native btn 0x24 reported as Keyboard)
     source_events:
@@ -813,7 +682,6 @@ mapping:
 filtered_events: []
 EOT
 )
-VOLKEY_UNIT_CONTENT="${VOLKEY_UNIT_CONTENT//__VOLKEY_PY__/$VOLKEY_PY}"
 BATT_UNIT_CONTENT="${BATT_UNIT_CONTENT//__BATT_SH__/$BATT_SH}"
 
 XEVMA_UNIT_CONTENT=$(cat <<'EOT'
@@ -1443,7 +1311,7 @@ EOT
 # (issue #23) and our map oxp3 below. The USB port pins stay: without them the second fe00 keyboard interface forms
 # a second virtual controller. The IMU entry is the stock one; the gyro is not set up on 0.83 (see step 7).
 IP_YAML_083_CONTENT=$(cat <<'EOT'
-# OXP3 fix pack (InputPlumber 0.83): the stock ONEXPLAYER 3 config plus the connector dock keys and map oxp3
+# OXP3 fix pack (InputPlumber 0.83 and later): the stock ONEXPLAYER 3 config plus the connector dock keys and map oxp3_fixpack
 version: 1
 kind: CompositeDevice
 name: ONEXPLAYER 3
@@ -1502,18 +1370,18 @@ target_devices:
   - xbox-elite
   - mouse
   - keyboard
-capability_map_id: oxp3   # oxp9 + Home -> Steam menu, Keyboard key -> on-screen keyboard (capability_maps.d/onexplayer_type3.yaml)
+capability_map_id: oxp3_fixpack   # oxp9 + Home -> Steam menu, Keyboard key -> on-screen keyboard (capability_maps.d/oxp3_fixpack.yaml)
 EOT
 )
 
 # the stock map oxp9 sends Home as the gamepad Keyboard button and the Keyboard key as a screenshot; this keeps the
 # behaviour of the 0.78 setup: Home -> Steam menu, Keyboard key -> on-screen keyboard, Console -> Quick Access
 IP_CAPMAP_083_CONTENT=$(cat <<'EOT'
-# OXP3 fix pack (InputPlumber 0.83): the stock map oxp9 plus Home -> Steam menu and the Keyboard key -> on-screen keyboard
+# OXP3 fix pack (InputPlumber 0.83 and later): the stock map oxp9 plus Home -> Steam menu and the Keyboard key -> on-screen keyboard
 version: 1
 kind: CapabilityMap
-name: OneXPlayer 3 (fix pack, InputPlumber 0.83)
-id: oxp3
+name: OneXPlayer 3 (fix pack, InputPlumber 0.83 and later)
+id: oxp3_fixpack
 mapping:
   - name: Home key (vendor button 0x24, reported as Keyboard) -> Steam menu
     source_events:
@@ -1568,127 +1436,6 @@ set_base_yaml() { IP_YAML_CONTENT="$IP_YAML_CONTENT_BASE"; }
 
 # The ACPI override: a cpio image (kernel/firmware/acpi/ssdt-oxp3-imu.aml) holding this BIOS's SSDT26 (Rtd3 I2C_DEVT) with the IMU node
 # renamed 10EC5280 -> BMI0260 (source: gyro/SSDT26-oxp3-imu.dsl). gzip + base64.
-# DMC v2.20 for xe3lpd (Intel firmware, redistributable unmodified under firmware/LICENSE.i915), zstd as shipped, base64
-DMC_B64=$(cat <<'EOT'
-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
-E+rZxAFOeU0W
-EOT
-)
-
 ACPI_IMG_B64=$(cat <<'EOT'
 H4sIAAAAAAAC/+2c328cRx3AZ/2r50tM7OPSlIiES0LbFOrkZmZ/pKUB2XeOdzY+e/Fd2oAL54vtYKdxYiUOTYpEURPa4laUYipR
 WqE7cHkAIR54AYTEG38D6gMIiTeQeIPyFOa7uzczvp37YYwfrPgS3c7ufufz/e7s7H5uV0qyTtbJ4ix88FPzsDDxQrDUfKhduWQR
@@ -1750,7 +1497,7 @@ hdr()  { printf '\n== %s ==\n' "$*"; }
 same_content() { # same_content <file> <content>  -> 0 if identical
     [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]
 }
-CHANGED=0; NEED_REBOOT=0; NEED_RELOGIN=0; VOLKEY_RESTART=0; IP_RESTART=0; BATT_RESTART=0; TDP_RESTART=0; RAPL_RESTART=0; PANEL_RESTART=0
+CHANGED=0; NEED_REBOOT=0; NEED_RELOGIN=0; IP_RESTART=0; BATT_RESTART=0; TDP_RESTART=0; RAPL_RESTART=0; PANEL_RESTART=0
 have_rapl_pkg() { [ -e /sys/class/powercap/intel-rapl:0/energy_uj ]; }
 # the running kernel loads the xe3lpd DMC (Panther Lake display); the line also names the loaded version
 # the kernel log of this boot, read once (it is scanned several times below)
@@ -1758,10 +1505,20 @@ KLOG="$(journalctl -k -b 0 --no-pager 2>/dev/null)"
 klog() { printf '%s
 ' "$KLOG"; }
 dmc_loaded() { klog | sed -n "s|.*Finished loading DMC firmware $DMC_NAME (\(v[0-9.]*\)).*|\1|p" | tail -n1; }
-dmc_system_sha() { sha256sum /usr/lib/firmware/$DMC_NAME.zst 2>/dev/null | cut -d' ' -f1; }
-dmc_override_ok() { [ "$(sha256sum "$DMC_OVERRIDE" 2>/dev/null | cut -d' ' -f1)" = "$DMC_SHA256" ]; }
-# only on machines that use this firmware at all
-dmc_applies() { [ -e /usr/lib/firmware/$DMC_NAME.zst ] || [ -e /usr/lib/firmware/$DMC_NAME ]; }
+dmc_override_ours() { [ "$(sha256sum "$DMC_OVERRIDE" 2>/dev/null | cut -d' ' -f1)" = "$DMC_SHA256" ]; }
+old_modprobe_present() { grep -qx 'options xe enable_dsb=0' "$MODPROBE_FILE" 2>/dev/null; }
+# step 4: the i8042 keyboard (atkbd) as serio device and as /dev/input node
+atkbd_serio() { local d; for d in /sys/bus/serio/devices/*; do [ "$(basename "$(readlink -f "$d/driver" 2>/dev/null)")" = atkbd ] && { echo "$d"; return 0; }; done; return 1; }
+atkbd_event() { local e; for e in /sys/class/input/event*; do [ "$(basename "$(readlink -f "$e/device/device/driver" 2>/dev/null)")" = atkbd ] && { echo "/dev/input/${e##*/}"; return 0; }; done; return 1; }
+in_list() { # in_list <n> <bitmap list such as 174,176,369-370>
+    local n=$1 r IFS=,
+    for r in $2; do case $r in *-*) [ "$n" -ge "${r%-*}" ] && [ "$n" -le "${r#*-}" ] && return 0 ;; *) [ "$n" = "$r" ] && return 0 ;; esac; done
+    return 1
+}
+# scancodes 0xae (174, volume down) and 0xb0 (176, volume up) in the atkbd force_release list
+volkeys_released() { local l; l="$(cat "$(atkbd_serio)/force_release" 2>/dev/null)"; in_list 174 "$l" && in_list 176 "$l"; }
+# SteamOS ships systemd's own entry (systemd 262.2 and later): then the udev rule is not needed
+hwdb_has_volume_keys() { grep -qs 'pnONEXPLAYER3' /usr/lib/udev/hwdb.d/60-keyboard.hwdb; }
 DMC_RUNNING="$(dmc_loaded)"
 # the patched mangoapp is only useful for an integrated xe GPU without its own hwmon device
 igpu_without_hwmon() { [ "$(basename "$(readlink /sys/class/drm/card0/device/driver 2>/dev/null)")" = xe ] && ! ls -d /sys/class/drm/card0/device/hwmon >/dev/null 2>&1; }
@@ -1851,14 +1608,27 @@ fi
 if [ "$OS_BUILD" != "$TESTED_STEAMOS_BUILD" ] || [[ "$KVER" != ${TESTED_KERNEL_PREFIX}* ]]; then
     say "  Note: tested on SteamOS $TESTED_STEAMOS_BUILD / kernel ${TESTED_KERNEL_PREFIX}*; you have $OS_BUILD / $KVER."
 fi
-# only the Predator GM7 / Biwin-Maxio 1dee:1602 is known to need nvme.noacpi=1 (s2idle resume failure)
+# only the Predator GM7 / Biwin-Maxio 1dee:1602 is known to need it (s2idle resume failure)
 nvme_bug_present() {
     [ "$FORCE_NVME" = 1 ] && return 0
     lspci -n 2>/dev/null | grep -qi '1dee:1602' && return 0
     grep -qiE 'GM7|Predator' /sys/class/nvme/nvme*/model 2>/dev/null && return 0
     return 1
 }
-have_evdev() { python3 -c 'import evdev' >/dev/null 2>&1; }
+# nvme.quirks=<VID:DID>:^simple_suspend for the installed SSD(s) (entries joined by "-"). The driver applies it after
+# the ACPI StorageD3 check, so it does what nvme.noacpi=1 did, but only for this SSD (kernel 7.0 and later).
+nvme_quirk_arg() {
+    local d v p out=""
+    for d in /sys/class/nvme/nvme*/device; do
+        v="$(cat "$d/vendor" 2>/dev/null)"; p="$(cat "$d/device" 2>/dev/null)"
+        [ -n "$v" ] && [ -n "$p" ] || continue
+        out="${out:+$out-}${v#0x}:${p#0x}:^simple_suspend"
+    done
+    echo "nvme.quirks=${out:-1dee:1602:^simple_suspend}"
+}
+NVME_ARG="$(nvme_quirk_arg)"
+GRUB_D_CONTENT="${GRUB_D_CONTENT//__NVME_ARG__/$NVME_ARG}"
+nvme_arg_active() { tr ' ' '\n' < /proc/cmdline | grep -qxF -- "$NVME_ARG"; }
 have_split_lock_detect() { grep -qw split_lock_detect /proc/cpuinfo 2>/dev/null; }
 sls_split_lock_traces() { # $1 = "sudo" in apply (credentials validated), default "sudo -n" (state/--check, no prompt)
     local S="${1:-sudo -n}"
@@ -1898,13 +1668,18 @@ ipf_block_reason() {
     case "$IP_VER" in "$IPF_IP_SERIES".*) ;; *) echo "InputPlumber is '${IP_VER:-?}', the patched build is for the $IPF_IP_SERIES series (--force overrides)"; return 0 ;; esac
 }
 IPF_BLOCK="$(ipf_block_reason)"
-# our device config and capability map exist for the InputPlumber 0.78 and 0.83 series; on any other version
-# InputPlumber's own ONEXPLAYER 3 config is used, since ours could override a newer one
-IP_083_SERIES="0.83"
-ip_config_applies() { [ "$FORCE" = 1 ] || case "$IP_VER" in "$IPF_IP_SERIES".*|"$IP_083_SERIES".*) true ;; *) false ;; esac; }
-case "$IP_VER" in
-    "$IP_083_SERIES".*) IP_YAML_CONTENT="$IP_YAML_083_CONTENT"; IP_YAML_CONTENT_BASE="$IP_YAML_083_CONTENT"; IP_CAPMAP_CONTENT="$IP_CAPMAP_083_CONTENT" ;;
-esac
+# our device config and capability map exist for the InputPlumber 0.78 series and for 0.83 and later (up to 0.86.1
+# the stock OXP3 config only changed the gyro's mount matrix, and oxp9 is unchanged); between them InputPlumber's own
+# config is used. After a restart apply checks that the controller came up, and falls back to the stock config if not.
+IP_NEW_MIN="0.83"
+ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }   # ver_ge A B: A >= B
+ip_new_series() { [ -n "$IP_VER" ] && ver_ge "$IP_VER" "$IP_NEW_MIN"; }
+ip_config_applies() { [ "$FORCE" = 1 ] || case "$IP_VER" in "$IPF_IP_SERIES".*) true ;; *) ip_new_series ;; esac; }
+if ip_new_series; then IP_YAML_CONTENT="$IP_YAML_083_CONTENT"; IP_YAML_CONTENT_BASE="$IP_YAML_083_CONTENT"; IP_CAPMAP_CONTENT="$IP_CAPMAP_083_CONTENT"; fi
+# the old capability map file, if this script wrote it
+ip_old_capmap_ours() { grep -qs -e 'OXP3 fix pack' -e 'ONEXPLAYER 3 capability map' "$IP_CAPMAP_OLD"; }
+# InputPlumber manages the ONEXPLAYER 3 (the composite device of our config, or of its own)
+ip_device_up() { local i; for i in $(seq 1 15); do inputplumber devices list 2>/dev/null | grep -q 'ONEXPLAYER 3' && return 0; sleep 1; done; return 1; }
 # prints why the gyro step cannot be used here (nothing when it can); it needs the patched InputPlumber
 gyro_block_reason() {
     if [ -n "$IPF_BLOCK" ]; then echo "$IPF_BLOCK"; return 0; fi
@@ -2009,10 +1784,10 @@ install_sdtdp() {
 # ---- a. current state ------------------------------------------
 hdr "Current state  (oxp3-steamos-fixes $OXP3_FIXES_VERSION)"
 say "  device: $DMI_VENDOR $DMI_PRODUCT ; SteamOS $OS_BUILD ; kernel $KVER ; NVMe: $NVME_MODEL"
-if grep -qw 'nvme.noacpi=1' /proc/cmdline; then
-    say "  kernel param nvme.noacpi=1 : active (in /proc/cmdline)"; CMD_OK=1
+if nvme_arg_active; then
+    say "  kernel param $NVME_ARG : active (in /proc/cmdline)"; CMD_OK=1
 else
-    say "  kernel param nvme.noacpi=1 : NOT active (not in /proc/cmdline)"; CMD_OK=0
+    say "  kernel param $NVME_ARG : NOT active (not in /proc/cmdline)"; CMD_OK=0
 fi
 if [ -f "$GRUB_D_FILE" ]; then say "  $GRUB_D_FILE : present"; else say "  $GRUB_D_FILE : missing"; fi
 SL_OK=0; SL_TRACES='?'
@@ -2025,12 +1800,10 @@ if have_split_lock_detect; then
     SL_TRACES="$(sls_split_lock_traces)"
     say "  split-lock reports queued by steamos-log-submitter : $SL_TRACES   ('?' = needs sudo to read)"
 fi
-XE_DSB="$(cat /sys/module/xe/parameters/enable_dsb 2>/dev/null || sudo -n cat /sys/module/xe/parameters/enable_dsb 2>/dev/null || echo '?')"
-say "  xe enable_dsb (running) : $XE_DSB   expected N or 0 ('?' = needs sudo to read)"
-if [ -f "$MODPROBE_FILE" ]; then say "  $MODPROBE_FILE : present"; else say "  $MODPROBE_FILE : missing"; fi
+if old_modprobe_present; then say "  $MODPROBE_FILE : old xe enable_dsb=0 still present (apply removes it)"; fi
 if [ -f "$LUA_HDR" ]; then say "  HDR lua $LUA_HDR : present"; else say "  HDR lua : missing"; fi
 if [ -f "$LUA_NOHDR" ]; then say "  old nohdr lua $LUA_NOHDR : present (will be removed)"; fi
-if systemctl is-active -q oxp3-volkey-fix.service 2>/dev/null; then say "  volume-key fix service oxp3-volkey-fix : active"; else say "  volume-key fix service oxp3-volkey-fix : inactive/missing"; fi
+say "  volume keys (atkbd force_release) : $(cat "$(atkbd_serio)/force_release" 2>/dev/null || echo '?')   expected 174,176 among them"
 if systemctl is-active -q inputplumber.service 2>/dev/null; then say "  InputPlumber (paddles/gamepad) : active"; else say "  InputPlumber (paddles/gamepad) : inactive"; fi
 BAT_SYS=/sys/class/power_supply/BAT0
 if [ -r "$BAT_SYS/energy_now" ]; then
@@ -2053,10 +1826,7 @@ if have_rapl_pkg; then
     if findmnt -n -T /sys/class/powercap/intel-rapl:0/energy_uj -o SOURCE 2>/dev/null | grep -q oxp3-rapl; then RAPL_STATE="coarse copy published (overlay can read it)"; else RAPL_STATE="root-only (overlay shows no CPU power)"; fi
     say "  CPU power for the overlay : $RAPL_STATE"
 fi
-if dmc_applies; then
-    if [ "$(dmc_system_sha)" = "$DMC_SHA256" ]; then DMC_SRC="SteamOS ships v2.20"; elif dmc_override_ok; then DMC_SRC="v2.20 override in place"; else DMC_SRC="SteamOS ships a newer DMC, no override"; fi
-    say "  display firmware DMC : running ${DMC_RUNNING:-?} ($DMC_SRC)   expected v2.20 (newer DMC caps VRR at 70-80 fps)"
-fi
+[ -n "$DMC_RUNNING" ] && say "  display firmware DMC : running $DMC_RUNNING$(dmc_override_ours && echo ', old v2.20 override still in place (apply removes it)')"
 if systemctl --user is-enabled -q oxp3-audio-route.service 2>/dev/null && systemctl is-enabled -q oxp3-audio-resume.service 2>/dev/null; then
     say "  speaker route check (boot/resume) : enabled"
 else
@@ -2121,12 +1891,16 @@ if [ "$MODE" = "--check" ]; then
         [ "$SL_OK" = 1 ] || { say "  [diff] kernel not running with split_lock_detect=off"; ok=0; }
         case "$SL_TRACES" in 0|'?') ;; *) say "  [diff] $SL_TRACES split-lock reports queued by steamos-log-submitter (apply removes them)"; ok=0 ;; esac
     fi
-    same_content "$MODPROBE_FILE" "$MODPROBE_CONTENT" || { say "  [diff] modprobe file missing or differs"; ok=0; }
+    if old_modprobe_present; then say "  [diff] old $MODPROBE_FILE (xe enable_dsb=0) still present (apply removes it)"; ok=0; fi
     same_content "$LUA_HDR" "$LUA_HDR_CONTENT" || { say "  [diff] HDR lua missing or differs"; ok=0; }
     if [ -f "$LUA_NOHDR" ]; then say "  [diff] old nohdr lua still present"; ok=0; fi
-    same_content "$VOLKEY_PY" "$VOLKEY_PY_CONTENT" || { say "  [diff] volkey .py missing or differs"; ok=0; }
-    same_content "$VOLKEY_UNIT" "$VOLKEY_UNIT_CONTENT" || { say "  [diff] volkey unit missing or differs"; ok=0; }
-    systemctl is-enabled -q oxp3-volkey-fix.service 2>/dev/null || { say "  [diff] oxp3-volkey-fix.service not enabled"; ok=0; }
+    if hwdb_has_volume_keys; then
+        if [ -f "$VOLKEY_RULE" ]; then say "  [diff] SteamOS's hwdb covers the volume keys now; $VOLKEY_RULE is not needed (apply removes it)"; ok=0; fi
+    else
+        same_content "$VOLKEY_RULE" "$VOLKEY_RULE_CONTENT" || { say "  [diff] volume-key udev rule missing or differs"; ok=0; }
+    fi
+    volkeys_released || { say "  [diff] atkbd force_release does not list the volume keys (174,176)"; ok=0; }
+    if [ -f "$VOLKEY_UNIT" ] || [ -f "$VOLKEY_PY" ]; then say "  [diff] old volume-key proxy still installed (apply removes it)"; ok=0; fi
     same_content "$BATT_SH" "$BATT_SH_CONTENT" || { say "  [diff] battery clamp script missing or differs"; ok=0; }
     same_content "$BATT_UNIT" "$BATT_UNIT_CONTENT" || { say "  [diff] battery clamp unit missing or differs"; ok=0; }
     systemctl is-enabled -q oxp3-battery-clamp.service 2>/dev/null || { say "  [diff] oxp3-battery-clamp.service not enabled"; ok=0; }
@@ -2166,10 +1940,7 @@ if [ "$MODE" = "--check" ]; then
     systemctl --user is-enabled -q oxp3-audio-route.service 2>/dev/null || { say "  [diff] oxp3-audio-route.service (user) not enabled"; ok=0; }
     same_content "$AUDIO_RESUME_UNIT" "$AUDIO_RESUME_UNIT_CONTENT" || { say "  [diff] speaker route resume unit missing or differs"; ok=0; }
     systemctl is-enabled -q oxp3-audio-resume.service 2>/dev/null || { say "  [diff] oxp3-audio-resume.service not enabled"; ok=0; }
-    if dmc_applies; then
-        if [ "$(dmc_system_sha)" != "$DMC_SHA256" ] && ! dmc_override_ok; then say "  [diff] SteamOS ships a newer DMC and the v2.20 override is missing"; ok=0; fi
-        if [ -n "$DMC_RUNNING" ] && [ "$DMC_RUNNING" != v2.20 ]; then say "  [diff] the running kernel loaded DMC $DMC_RUNNING (reboot after apply)"; ok=0; fi
-    fi
+    if dmc_override_ours; then say "  [diff] old DMC v2.20 override still in place (apply removes it)"; ok=0; fi
     if xe_gpu && ! xevma_not_needed; then
         xevma_ko_ok || { say "  [diff] no xevmafix for kernel $KVER (apply downloads it)"; ok=0; }
         same_content "$XEVMA_UNIT" "$XEVMA_UNIT_CONTENT" || { say "  [diff] xevmafix unit missing or differs"; ok=0; }
@@ -2189,8 +1960,9 @@ if [ "$MODE" = "--check" ]; then
     if ip_config_applies; then
         same_content "$IP_YAML" "$IP_YAML_CONTENT" || { say "  [diff] IP yaml missing or differs"; ok=0; }
         same_content "$IP_CAPMAP" "$IP_CAPMAP_CONTENT" || { say "  [diff] IP capability map missing or differs"; ok=0; }
+        ip_old_capmap_ours && { say "  [diff] old capability map $IP_CAPMAP_OLD still present (apply removes it)"; ok=0; }
     else
-        say "  [info] InputPlumber is '${IP_VER:-?}': its own ONEXPLAYER 3 config is used, ours is for the $IPF_IP_SERIES and $IP_083_SERIES series"
+        say "  [info] InputPlumber is '${IP_VER:-?}': its own ONEXPLAYER 3 config is used, ours is for $IPF_IP_SERIES and $IP_NEW_MIN or later"
         { [ -f "$IP_YAML" ] || [ -f "$IP_CAPMAP" ]; } && { say "  [diff] our InputPlumber config is still in /etc/inputplumber (apply removes it)"; ok=0; }
     fi
     systemctl is-enabled -q inputplumber.service 2>/dev/null || { say "  [diff] inputplumber.service not enabled"; ok=0; }
@@ -2213,7 +1985,7 @@ if [ "$MODE" = "--check" ]; then
     fi
     if [ -z "$OXP_DEV" ]; then say "  [diff] hid-oxp not bound, paddles will be silent"; ok=0;
     elif ! paddles_ok; then say "  [diff] paddle driver state differs (apply re-asserts via sysfs)"; ok=0; fi
-    if nvme_bug_present && [ "$CMD_OK" != 1 ]; then say "  [diff] kernel not running with nvme.noacpi=1"; ok=0; fi
+    if nvme_bug_present && [ "$CMD_OK" != 1 ]; then say "  [diff] kernel not running with $NVME_ARG"; ok=0; fi
     if [ $ok = 1 ]; then say "  RESULT: all fixes in place"; else say "  RESULT: run without --check to apply"; fi
     exit 0
 fi
@@ -2279,7 +2051,9 @@ if [ "$MODE" = "--revert" ]; then
     if [ -f "$SDTDP_ON_FILE" ]; then remove_sdtdp; fi
     rm -f "$SDTDP_ON_FILE" "$SDTDP_OFF_FILE"
     if [ -f "$IP_CAPMAP" ]; then sudo rm -f "$IP_CAPMAP"; say "  removed $IP_CAPMAP"; fi
+    if ip_old_capmap_ours; then sudo rm -f "$IP_CAPMAP_OLD"; say "  removed $IP_CAPMAP_OLD"; fi
     if [ -f "$IP_YAML" ]; then sudo systemctl disable --now inputplumber.service 2>/dev/null || true; sudo rm -f "$IP_YAML"; say "  InputPlumber disabled and OXP3 config removed (gamepad back to plain xpad)"; fi
+    if [ -f "$VOLKEY_RULE" ]; then sudo rm -f "$VOLKEY_RULE"; sudo udevadm control --reload; say "  removed $VOLKEY_RULE (the volume keys repeat again after the reboot)"; NEED_REBOOT=1; fi
     if [ -f "$VOLKEY_UNIT" ]; then sudo systemctl disable --now oxp3-volkey-fix.service 2>/dev/null || true; sudo rm -f "$VOLKEY_UNIT"; sudo systemctl daemon-reload; say "  oxp3-volkey-fix.service stopped and removed (volume keys back to raw EC behavior)"; fi
     if [ -f "$VOLKEY_PY" ]; then sudo rm -f "$VOLKEY_PY"; say "  removed $VOLKEY_PY"; fi
     if [ -f "$BATT_UNIT" ]; then sudo systemctl disable --now oxp3-battery-clamp.service 2>/dev/null || true; sudo rm -f "$BATT_UNIT"; sudo systemctl daemon-reload; say "  oxp3-battery-clamp.service stopped and removed (raw kernel battery values again)"; fi
@@ -2368,10 +2142,10 @@ if [ "$SDTDP_WANT" = 1 ] && [ "$SDTDP_REQ" != 0 ] && [ -d "$SDTDP_UPSTREAM" ] &&
 fi
 hdr "Applying fixes (will ask for sudo password)"
 say "  will check and write as needed:"
-say "   1) $GRUB_D_FILE (nvme.noacpi=1) + update-grub   $(nvme_bug_present && echo "[SSD matches]" || echo "[SKIPPED: not the affected SSD; use --force-nvme]")"
-say "   2) $MODPROBE_FILE (xe enable_dsb=0)"
+say "   1) $GRUB_D_FILE ($NVME_ARG) + update-grub   $(nvme_bug_present && echo "[SSD matches]" || echo "[SKIPPED: not the affected SSD; use --force-nvme]")"
+old_modprobe_present && say "   2) remove the old $MODPROBE_FILE (xe enable_dsb=0 is not needed on kernel 7.3)"
 say "   3) $LUA_HDR (gamescope HDR lua) and remove 99-oxp3-nohdr.lua"
-say "   4) $VOLKEY_PY + $VOLKEY_UNIT (volume-key fix)   $(have_evdev && echo "[python3-evdev OK]" || echo "[SKIPPED: python3 evdev missing]")"
+say "   4) $VOLKEY_RULE (volume keys: atkbd force_release)$( [ -f "$VOLKEY_UNIT" ] && echo ', and remove the old oxp3-volkey-fix.service')   $(hwdb_has_volume_keys && echo "[SteamOS's hwdb covers them: no rule needed]")"
 say "   5) $IP_YAML + $IP_CAPMAP + enable inputplumber   $(! have_ip && echo "[SKIPPED: inputplumber missing]" || { ip_config_applies && echo "[inputplumber OK]" || echo "[InputPlumber $IP_VER: its own OXP3 config is used, only enable]"; })"
 if [ -n "$IPF_BLOCK" ]; then
     say "      + patched InputPlumber: [SKIPPED: $IPF_BLOCK]"
@@ -2393,7 +2167,7 @@ say "   8) $TDP_SH + $TDP_UNIT (MSR package PL1 follows the MMIO PL1)   $(have_r
 say "   9) $SPLITLOCK_FILE (split_lock_detect=off) + update-grub, and remove the split-lock reports steamos-log-submitter queued   $(have_split_lock_detect && echo "[CPU has split-lock detection]" || echo "[SKIPPED: the CPU has no split-lock detection]")"
 say "  10) $RAPL_PY + $RAPL_UNIT (CPU/GPU energy for the performance overlay, coarse copies of the counters)   $(have_rapl_pkg && echo "[RAPL OK]" || echo "[SKIPPED: no intel-rapl:0]")"
 say "      + $MANGO_BIN + $MANGO_DROPIN (GPU power/temperature)   $(igpu_without_hwmon && echo "[integrated xe GPU]" || echo "[SKIPPED: the GPU has its own sensors]")"
-say "  11) $DMC_OVERRIDE (display firmware DMC v2.20, VRR)   $(dmc_applies || echo "[SKIPPED: this GPU does not use $DMC_NAME]")$(dmc_applies && { [ "$(dmc_system_sha)" = "$DMC_SHA256" ] && echo "[SteamOS ships v2.20, nothing to do]" || echo "[SteamOS ships a newer DMC]"; })"
+dmc_override_ours && say "  11) remove the old DMC v2.20 override $DMC_OVERRIDE (kernel 7.3 keeps VRR DC balance off)"
 say "  12) $AUDIO_SH + $AUDIO_UNIT + $AUDIO_RESUME_UNIT (speakers after boot/resume when the headphone jack is empty)"
 if [ "$FORCE_PANEL" = 1 ]; then PANEL_NOTE="[forced: --force-panel]"
 elif panel_fix_needed; then PANEL_NOTE="[AMS881KB01 on BIOS $BIOS_VER]"
@@ -2430,9 +2204,6 @@ sudo -v
 # it since 20261015.1000. Remove the package cache that step kept.
 if [ -d "$FW_CACHE" ]; then sudo rm -rf "$FW_CACHE"; say "  [remove] $FW_CACHE (package cache of the removed Wi-Fi firmware step)"; fi
 if [ -d "$FW_OLD_CACHE" ]; then rm -rf "$FW_OLD_CACHE"; say "  [remove] $FW_OLD_CACHE (old user-writable package cache)"; fi
-# re-read xe param now that sudo is available
-XE_DSB="$(sudo cat /sys/module/xe/parameters/enable_dsb 2>/dev/null || echo '?')"
-say "  xe enable_dsb (running, via sudo) : $XE_DSB"
 
 # read-only rootfs
 if [ "$RO_STATUS" = "enabled" ]; then
@@ -2442,7 +2213,7 @@ fi
 
 # c. grub.d + update-grub  (only for the affected SSD)
 if ! nvme_bug_present; then
-    say "  [skip] NVMe is not a Predator GM7/1dee:1602 ($NVME_MODEL), not applying nvme.noacpi=1 (force with --force-nvme)"
+    say "  [skip] NVMe is not a Predator GM7/1dee:1602 ($NVME_MODEL), not applying the NVMe quirk (force with --force-nvme)"
 elif same_content "$GRUB_D_FILE" "$GRUB_D_CONTENT"; then
     say "  [skip] $GRUB_D_FILE unchanged"
 else
@@ -2451,17 +2222,17 @@ else
     say "  [write] $GRUB_D_FILE"
     CHANGED=1
 fi
-if nvme_bug_present && { [ "$CMD_OK" = 0 ] || ! sudo grep -q 'nvme.noacpi=1' "$EFI_GRUB_CFG" 2>/dev/null; }; then
+if nvme_bug_present && { [ "$CMD_OK" = 0 ] || ! sudo grep -qF -- "$NVME_ARG" "$EFI_GRUB_CFG" 2>/dev/null; }; then
     say "  [run] update-grub -> $EFI_GRUB_CFG"
     sudo update-grub
     CHANGED=1
 fi
-CNT="$(sudo grep -c 'nvme.noacpi=1' "$EFI_GRUB_CFG" 2>/dev/null || echo 0)"
+CNT="$(sudo grep -cF -- "$NVME_ARG" "$EFI_GRUB_CFG" 2>/dev/null || echo 0)"
 if ! nvme_bug_present; then :
 elif [ "$CNT" -gt 0 ]; then
-    say "  [verify] $EFI_GRUB_CFG contains nvme.noacpi=1 ($CNT times) OK"
+    say "  [verify] $EFI_GRUB_CFG contains $NVME_ARG ($CNT times) OK"
 else
-    say "  [error] nvme.noacpi=1 NOT found in grub.cfg, check manually"
+    say "  [error] $NVME_ARG NOT found in grub.cfg, check manually"
 fi
 if nvme_bug_present; then [ "$CMD_OK" = 1 ] || NEED_REBOOT=1; fi
 
@@ -2498,15 +2269,11 @@ case "$SL_TRACES" in
 esac
 fi
 
-# d. modprobe.d
-if same_content "$MODPROBE_FILE" "$MODPROBE_CONTENT"; then
-    say "  [skip] $MODPROBE_FILE unchanged"
-else
-    printf '%s\n' "$MODPROBE_CONTENT" | sudo tee "$MODPROBE_FILE" >/dev/null
-    say "  [write] $MODPROBE_FILE"
-    CHANGED=1
+# d. old step 2: xe enable_dsb=0 is not needed on kernel 7.3 (no DSB errors with gamescope, VRR, HDR or sleep)
+if old_modprobe_present; then
+    sudo rm -f "$MODPROBE_FILE"; say "  [remove] $MODPROBE_FILE (xe enable_dsb=0; the DSB is used again after the reboot)"
+    CHANGED=1; NEED_REBOOT=1
 fi
-case "$XE_DSB" in N|0) ;; *) NEED_REBOOT=1 ;; esac
 
 # e. gamescope lua
 mkdir -p "$LUA_DIR"
@@ -2523,31 +2290,30 @@ if [ -f "$LUA_NOHDR" ]; then
     CHANGED=1; NEED_RELOGIN=1
 fi
 
-# e2. volume-key fix (EC drops key releases -> evdev forwarder as a boot-time system service)
-if ! have_evdev; then
-    say "  [skip] python3 evdev module missing, skipping volume-key fix"
+# e2. volume keys: the EC drops the release scancodes. atkbd sends the release right after each press (force_release),
+#     set through udev like systemd's own hwdb entry (systemd 262.2 and later). The rule first, then the old proxy goes.
+if hwdb_has_volume_keys; then
+    if [ -f "$VOLKEY_RULE" ]; then sudo rm -f "$VOLKEY_RULE"; sudo udevadm control --reload; say "  [remove] $VOLKEY_RULE (SteamOS's hwdb covers the volume keys now)"; CHANGED=1; fi
+    say "  [skip] volume keys: SteamOS's hwdb has the force-release entry"
+elif same_content "$VOLKEY_RULE" "$VOLKEY_RULE_CONTENT"; then
+    say "  [skip] $VOLKEY_RULE unchanged"
 else
-if root_put_exec "$VOLKEY_PY" "$VOLKEY_PY_CONTENT"; then CHANGED=1; VOLKEY_RESTART=1; fi
-if same_content "$VOLKEY_UNIT" "$VOLKEY_UNIT_CONTENT"; then
-    say "  [skip] $VOLKEY_UNIT unchanged"
-else
-    printf '%s\n' "$VOLKEY_UNIT_CONTENT" | sudo tee "$VOLKEY_UNIT" >/dev/null
-    sudo systemctl daemon-reload
-    say "  [write] $VOLKEY_UNIT"; CHANGED=1; VOLKEY_RESTART=1
+    printf '%s\n' "$VOLKEY_RULE_CONTENT" | sudo tee "$VOLKEY_RULE" >/dev/null
+    sudo udevadm control --reload
+    say "  [write] $VOLKEY_RULE"; CHANGED=1
 fi
-if ! systemctl is-enabled -q oxp3-volkey-fix.service 2>/dev/null; then
-    sudo systemctl enable oxp3-volkey-fix.service >/dev/null 2>&1
-    say "  [enable] oxp3-volkey-fix.service (starts at boot before gamescope)"; CHANGED=1
+if ! volkeys_released; then
+    _ev="$(atkbd_event)"
+    [ -n "$_ev" ] && sudo udevadm trigger --action=change --settle "$_ev"
+    if volkeys_released; then say "  [run] udevadm trigger: the volume keys release on their own now"
+    else say "  [warn] atkbd force_release does not list the volume keys yet (after the reboot it should)"; NEED_REBOOT=1; fi
 fi
-if ! systemctl is-active -q oxp3-volkey-fix.service 2>/dev/null; then
-    # must start before the graphical session -> only flag a reboot
-    say "  volkey service not running: takes effect after reboot"
-    NEED_REBOOT=1
-elif [ "$VOLKEY_RESTART" = 1 ]; then
-    say "  volkey files updated: reboot to apply"
-    NEED_REBOOT=1
+if [ -f "$VOLKEY_UNIT" ] || systemctl is-enabled -q oxp3-volkey-fix.service 2>/dev/null; then
+    sudo systemctl disable --now oxp3-volkey-fix.service >/dev/null 2>&1 || true
+    sudo rm -f "$VOLKEY_UNIT"; sudo systemctl daemon-reload
+    say "  [remove] $VOLKEY_UNIT (the old volume-key proxy)"; CHANGED=1
 fi
-fi
+if [ -f "$VOLKEY_PY" ]; then sudo rm -f "$VOLKEY_PY"; say "  [remove] $VOLKEY_PY"; CHANGED=1; fi
 
 # e2a. patched InputPlumber (everyone; runs before e2b and e3 because the gyro step, the yaml and the restart below depend on it)
 mkdir -p "$GYRO_DIR"
@@ -2648,7 +2414,8 @@ fi
 if ! have_ip; then
     say "  [skip] inputplumber not installed, skipping gamepad integration"
 elif ! ip_config_applies; then
-    say "  [skip] InputPlumber is '${IP_VER:-?}', which has its own ONEXPLAYER 3 config; ours is for the $IPF_IP_SERIES and $IP_083_SERIES series"
+    say "  [skip] InputPlumber is '${IP_VER:-?}', which has its own ONEXPLAYER 3 config; ours is for $IPF_IP_SERIES and $IP_NEW_MIN or later"
+    ip_old_capmap_ours && { sudo rm -f "$IP_CAPMAP_OLD"; say "  [remove] $IP_CAPMAP_OLD (old name of our capability map)"; CHANGED=1; IP_RESTART=1; }
     for f in "$IP_YAML" "$IP_CAPMAP"; do
         if [ -f "$f" ]; then sudo rm -f "$f"; say "  [remove] $f (would override InputPlumber's own config)"; CHANGED=1; IP_RESTART=1; fi
     done
@@ -2674,12 +2441,23 @@ else
     printf '%s\n' "$IP_CAPMAP_CONTENT" | sudo tee "$IP_CAPMAP" >/dev/null
     say "  [write] $IP_CAPMAP (Home key -> Steam menu)"; CHANGED=1; IP_RESTART=1
 fi
+if ip_old_capmap_ours; then
+    sudo rm -f "$IP_CAPMAP_OLD"; say "  [remove] $IP_CAPMAP_OLD (old name: the same file name and id as InputPlumber's own Type 3 map)"
+    CHANGED=1; IP_RESTART=1
+fi
 if ! systemctl is-enabled -q inputplumber.service 2>/dev/null; then
     sudo systemctl enable inputplumber.service >/dev/null 2>&1
     say "  [enable] inputplumber.service"; CHANGED=1; IP_RESTART=1
 fi
 if [ "${IP_RESTART:-0}" = 1 ] || ! systemctl is-active -q inputplumber.service 2>/dev/null; then
     sudo systemctl restart inputplumber.service && say "  [restart] inputplumber.service (the gamepad re-enumerates briefly)"
+    if ip_device_up; then
+        say "  [verify] InputPlumber manages the ONEXPLAYER 3 controller OK"
+    else
+        # a version that does not take our config: InputPlumber's own config is better than no controller
+        sudo rm -f "$IP_YAML" "$IP_CAPMAP"; sudo systemctl restart inputplumber.service
+        say "  [warn] InputPlumber $IP_VER did not bring up the controller with our config: removed it, InputPlumber's own config is used"
+    fi
 fi
 fi
 
@@ -2806,27 +2584,11 @@ if [ "$MANGO_OK" = 1 ]; then
 fi
 fi
 
-# e9. display firmware: keep DMC v2.20 (newer DMC caps VRR at 70-80 fps). xe is not in the initramfs, so firmware/updates
-#     is read at boot; a SteamOS update resets /usr, re-run the script afterwards.
-if ! dmc_applies; then
-    say "  [skip] this GPU does not use $DMC_NAME"
-elif [ "$(dmc_system_sha)" = "$DMC_SHA256" ]; then
-    if [ -f "$DMC_OVERRIDE" ]; then sudo rm -f "$DMC_OVERRIDE"; say "  [remove] $DMC_OVERRIDE (SteamOS ships v2.20 itself)"; CHANGED=1; fi
-    say "  [skip] SteamOS ships DMC v2.20, no override needed"
-elif dmc_override_ok; then
-    say "  [skip] $DMC_OVERRIDE unchanged"
-else
-    _tmp="$(mktemp "${TMPDIR:-/tmp}/oxp3-dmc.XXXXXX")"
-    printf '%s' "$DMC_B64" | base64 -d > "$_tmp"
-    if [ "$(sha256sum "$_tmp" | cut -d' ' -f1)" = "$DMC_SHA256" ] && sudo install -D -m 644 "$_tmp" "$DMC_OVERRIDE"; then
-        say "  [write] $DMC_OVERRIDE (DMC v2.20)"; CHANGED=1
-    else
-        say "  [error] could not write the DMC v2.20 override"
-    fi
-    rm -f "$_tmp"
-fi
-if dmc_applies && [ -n "$DMC_RUNNING" ] && [ "$DMC_RUNNING" != v2.20 ] && { dmc_override_ok || [ "$(dmc_system_sha)" = "$DMC_SHA256" ]; }; then
-    say "  DMC $DMC_RUNNING is loaded right now: v2.20 takes over after the reboot"; NEED_REBOOT=1
+# e9. old step 11: the DMC v2.20 override. The VRR cap came from the kernel's DC balance, which kernel 7.3 keeps off
+#     (xe.enable_dc_balance=0), so SteamOS's own DMC is used again.
+if dmc_override_ours; then
+    sudo rm -f "$DMC_OVERRIDE"; say "  [remove] $DMC_OVERRIDE (DMC v2.20; SteamOS's own DMC loads after the reboot)"
+    CHANGED=1; NEED_REBOOT=1
 fi
 
 # e10. speaker route check: user unit at session start, re-run by a root unit after every resume; it only switches the
