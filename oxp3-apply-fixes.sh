@@ -1,12 +1,15 @@
 #!/bin/bash
 # oxp3-steamos-fixes - ONEXPLAYER 3 (Intel Panther Lake) SteamOS fix pack
-# Version: 20261114       License: MIT (see LICENSE)     Author: HANA & Claude
-# Tested on: SteamOS 3.10 main build 20261113.101, kernel 7.3.1-valve2-1-neptune-73, OXP3 BIOS 5.09,
+# Version: 20261221       License: MIT (see LICENSE)     Author: HANA & Claude
+# Tested on: SteamOS main 20261217.1000 (3.11.0), kernel 7.3.9-valve1-1-neptune-73, OXP3 BIOS 5.09,
 #            panel Samsung SDC AMS881KB01-0, SSD Predator GM7 1TB (Biwin/Maxio 1dee:1602)
 # v1.1.0: gamescope HDR lua now also registers real 30-144Hz dynamic_modegen (this panel has genuine
 #         continuous VRR; the v1.0.1 lua declared dynamic_refresh_rates but never shipped the
 #         matching dynamic_modegen function, so no extra Hz options ever actually appeared in the
 #         Steam Performance panel's per-game refresh-rate selector).
+# 20261221: new step 17, patched gamescope 3.17.2 (HDR games scanned out without composition). The patched gamescope
+#         and mangoapp (now also redrawing at most 30 times a second) are downloaded from the steamos-intel-overlay-
+#         fixes release instead of this repo's archive.
 # 20261114: SteamOS main 20261113.101 moves to kernel 7.3.1 (linux-neptune-73) and the 3.10 repositories. CI now builds
 #         xevmafix / xehdrfix for every kernel from 7.2 on in the main and 3.10 repositories (builds for 7.3.1-valve1-1
 #         and 7.3.1-valve2-1); the script needs no change for that.
@@ -147,7 +150,7 @@ TESTED_KERNEL_PREFIX="7.3.1-valve2"
 #     9) kernel param split_lock_detect=off - stops the split-lock report flood (journal + steamos-log-submitter queue)
 #    10) CPU and GPU power/temperature in the performance overlay - a root service publishes coarse (0.5 s, 10 mJ) world-
 #        readable copies (2 s while idle) of the package and GPU (PP1) energy counters, which the kernel keeps root-only (CVE-2020-8694), and
-#        a patched mangoapp (mangoapp/ in the repo, binary in the release archive) reads GPU power from PP1 and the GPU
+#        a patched mangoapp (from steamos-intel-overlay-fixes, sha256 pinned) reads GPU power from PP1 and the GPU
 #        temperature from the package sensor, because the integrated xe GPU has no hwmon device
 #    11) display firmware DMC v2.20 - newer DMC releases (v2.36 in upstream linux-firmware, which SteamOS ships from
 #        20261015.1000 on) cap the frame rate at 70-80 fps with VRR; v2.20 goes into /usr/lib/firmware/updates
@@ -166,6 +169,12 @@ TESTED_KERNEL_PREFIX="7.3.1-valve2"
 #    16) PQ HDR on the OLED - a small kernel module (xehdrfix/ in the repo, oxp3-xehdrfix.service, loaded before the
 #        display session) clears the MSA colorimetry bit and the DPCD fixed-vtotal AS SDP bit that break Panel Replay with
 #        PQ, and writes the VSC SDP header again when xe left a bad ECC. Downloaded like step 15
+#    17) HDR games scanned out without composition - gamescope composites every HDR frame on xe (no full plane color
+#        management, and a blank placeholder layer for the Steam overlay is always there). A patched gamescope (from
+#        steamos-intel-overlay-fixes, sha256 pinned, root-owned with cap_sys_nice) leaves the placeholder out, shows the
+#        performance overlay and Steam's menus on a second plane instead of compositing the game, and asks for high GPU
+#        priority; a user drop-in puts its launcher first in game mode's PATH, which falls back to the stock gamescope on
+#        another gamescope version, missing libraries or repeated crashes
 # Usage:
 #   ./oxp3-apply-fixes.sh                apply (asks sudo password, prints the plan and confirms)
 #   ./oxp3-apply-fixes.sh --check        check only, changes nothing, needs no sudo (covers every fix, gyro included when enabled)
@@ -236,11 +245,20 @@ PANEL_UNIT=/etc/systemd/system/oxp3-panel-fix.service
 PANEL_BIOS_MIN="5.11"
 RAPL_PY="$ROOT_DIR/oxp3-rapl-overlay.py"
 RAPL_UNIT=/etc/systemd/system/oxp3-rapl-overlay.service
-MANGO_BIN="$USER_HOME/oxp3-fix/mangoapp-oxp3"               # patched mangoapp (source: mangoapp/ in the repo)
+MANGO_BIN="$USER_HOME/oxp3-fix/mangoapp-oxp3"               # patched mangoapp (source: steamos-intel-overlay-fixes)
 MANGO_LAUNCH="$USER_HOME/oxp3-fix/oxp3-mangoapp-launch.sh"   # starts MANGO_BIN, or the stock mangoapp when it cannot run
 MANGO_DROPIN=/etc/systemd/user/gamescope-mangoapp.service.d/oxp3-mangoapp.conf
 MANGO_FOR="0.8.4.r235.g8d76620f"                           # the SteamOS mangohud package the patch was built from
-MANGO_SHA256="d28034b2cd83d30d87072f73e465f6ca51cf4ec5f8a771105ce9469a9472cc39"
+MANGO_SHA256="897d6c8fb4998169ce84b34ccdf8201cd4c3c505140ec8a93c8e0205a6d715c8"
+# patched gamescope (step 17; source: steamos-intel-overlay-fixes). It carries cap_sys_nice like the stock binary, so it lives
+# root-owned in ROOT_DIR, never in the user's home. Game mode runs "exec gamescope" through PATH: the user drop-in puts
+# GS_DIR first, and the launcher there (named gamescope) runs GS_BIN or the stock /usr/bin/gamescope.
+GS_DIR="$ROOT_DIR/gamescope"                                 # holds only the launcher
+GS_LAUNCH="$GS_DIR/gamescope"
+GS_BIN="$ROOT_DIR/gamescope-bin/gamescope"                   # named gamescope like the stock binary
+GS_DROPIN=/etc/systemd/user/gamescope-session.service.d/oxp3-gamescope.conf
+GS_FOR="3.17.2-1"                                            # the SteamOS gamescope package the patch was built for
+GS_SHA256="40bc0ff4cd399d88aaa85f47ab06215d80df0643fec1e2697586d81a6fb8b972"
 # xevmafix / xehdrfix are built by CI (.github/workflows/modules.yml) for every SteamOS kernel and published in the
 # "modules" release with a SHA256SUMS list; apply downloads the pair for the running kernel. One file per kernel:
 # the units load <name>-%v.ko, so after a kernel update they skip until the script fetched the new build.
@@ -273,8 +291,10 @@ GYRO_CONF=/etc/inputplumber/oxp3-gyro-steer.conf             # tuning, hot-reloa
 ACPI_IMG=/boot/acpi_override.img
 GRUB_IMU_FILE=/etc/default/grub.d/oxp3-imu.cfg
 GYRO_BIOS="5.09"                                             # the ACPI override is a patched copy of this BIOS's SSDT26
-PKG_URL="https://github.com/HHHHanasak1/onexplayer3-steamos-setup/releases/download/20261114/oxp3-fix.tar.gz"
+PKG_URL="https://github.com/HHHHanasak1/onexplayer3-steamos-setup/releases/download/20261221/oxp3-fix.tar.gz"
 IPF_PKG_URL="$PKG_URL"   # release archive holding the binary
+# patched gamescope and mangoapp (steps 17 and 10): release assets of https://github.com/HHHHanasak1/steamos-intel-overlay-fixes
+OVL_URL="https://github.com/HHHHanasak1/steamos-intel-overlay-fixes/releases/download/20261221"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"                  # the extracted release archive, if the script came from it
 ACPI_IMG_SHA256="0e9b716e65978ac7365fda6fddf476a18b352a2d1ed98f4f30c8d3f8558b2113"
 ACPI_IMG_OLD_SHA256="2d1a0a88e4cfe694cd4edc9b0d0a5e28f7f3f5bb9ccdcf7cbf1d5d01a02d42ad"   # earlier build of the same table (long cpio member name)
@@ -1193,6 +1213,42 @@ MANGO_LAUNCH_CONTENT="${MANGO_LAUNCH_CONTENT//__MANGO_BIN__/$MANGO_BIN}"
 MANGO_LAUNCH_CONTENT="${MANGO_LAUNCH_CONTENT//__MANGO_FOR__/$MANGO_FOR}"
 MANGO_DROPIN_CONTENT="${MANGO_DROPIN_CONTENT//__MANGO_LAUNCH__/$MANGO_LAUNCH}"
 
+# ---- patched gamescope (step 17) contents -------------------------------
+GS_LAUNCH_CONTENT=$(cat <<'EOT'
+#!/bin/sh
+# Game mode (/usr/lib/steamos/gamescope-session) runs "exec gamescope" through PATH, and the systemd user drop-in
+# oxp3-gamescope.conf puts this directory first. Starts the OXP3 build of gamescope (HDR games scanned out without
+# composition, high GPU priority on xe). The stock /usr/bin/gamescope starts instead when the build is missing, cannot
+# load its libraries, was built for another gamescope package, or crashed three times within a minute, so game mode
+# never depends on it. A gamescope that hangs is not caught here.
+B=__GS_BIN__
+STOCK=/usr/bin/gamescope
+LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/oxp3-gamescope.starts"   # never a shared /tmp file
+now=$(date +%s)
+recent=$(awk -v n="$now" '$1 > n - 60' "$LOG" 2>/dev/null | wc -l)
+echo "$now" >> "$LOG"
+if [ "$recent" -lt 3 ] && [ -x "$B" ] && ! ldd "$B" 2>&1 | grep -q 'not found'; then
+    case "$(pacman -Q gamescope 2>/dev/null)" in
+        "gamescope __GS_FOR__") echo "oxp3: starting the patched gamescope ($B)" >&2; exec "$B" "$@" ;;
+    esac
+fi
+echo "oxp3: patched gamescope not used here (version, libraries or repeated crashes), starting the stock one" >&2
+exec "$STOCK" "$@"
+EOT
+)
+
+GS_DROPIN_CONTENT=$(cat <<'EOT'
+# OXP3: game mode finds gamescope through PATH. The launcher in __GS_DIR__ runs the OXP3 build
+# (HDR games scanned out without composition) and falls back to /usr/bin/gamescope by itself.
+# Revert: ./oxp3-apply-fixes.sh --revert (or rm this file, systemctl --user daemon-reload)
+[Service]
+Environment=PATH=__GS_DIR__:/usr/local/sbin:/usr/local/bin:/usr/bin
+EOT
+)
+GS_LAUNCH_CONTENT="${GS_LAUNCH_CONTENT//__GS_BIN__/$GS_BIN}"
+GS_LAUNCH_CONTENT="${GS_LAUNCH_CONTENT//__GS_FOR__/$GS_FOR}"
+GS_DROPIN_CONTENT="${GS_DROPIN_CONTENT//__GS_DIR__/$GS_DIR}"
+
 # ---- speaker route check (step 12) contents ---------------------------
 AUDIO_SH_CONTENT=$(cat <<'EOT'
 #!/bin/sh
@@ -1711,6 +1767,9 @@ DMC_RUNNING="$(dmc_loaded)"
 igpu_without_hwmon() { [ "$(basename "$(readlink /sys/class/drm/card0/device/driver 2>/dev/null)")" = xe ] && ! ls -d /sys/class/drm/card0/device/hwmon >/dev/null 2>&1; }
 mango_bin_ok() { [ -f "$MANGO_BIN" ] && [ "$(sha256sum "$MANGO_BIN" | cut -d' ' -f1)" = "$MANGO_SHA256" ]; }
 mango_matches() { pacman -Q mangohud 2>/dev/null | grep -q "^mangohud $MANGO_FOR-"; }
+gs_bin_ok() { [ -f "$GS_BIN" ] && [ "$(sha256sum "$GS_BIN" | cut -d' ' -f1)" = "$GS_SHA256" ]; }
+gs_cap_ok() { getcap "$GS_BIN" 2>/dev/null | grep -q 'cap_sys_nice=eip'; }   # writing the file again drops it
+gs_matches() { [ "$(pacman -Q gamescope 2>/dev/null)" = "gamescope $GS_FOR" ]; }
 xe_gpu() { [ "$(basename "$(readlink /sys/class/drm/card0/device/driver 2>/dev/null)")" = xe ]; }
 mod_ko_ok() { [ -f "$1" ] && [ "$(modinfo -F vermagic "$1" 2>/dev/null | cut -d' ' -f1)" = "$KVER" ]; }   # built for this kernel
 xevma_ko_ok() { mod_ko_ok "$XEVMA_KO"; }
@@ -2008,6 +2067,12 @@ if igpu_without_hwmon; then
     say "  GPU power/temperature for the overlay : $MANGO_STATE"
 fi
 if xe_gpu; then
+    if [ -f "$GS_DROPIN" ] && gs_bin_ok && gs_cap_ok; then GS_STATE="patched gamescope installed$(gs_matches || echo ", but SteamOS has another gamescope version: game mode runs the stock one")"
+    elif [ -f "$GS_DROPIN" ] && gs_bin_ok; then GS_STATE="patched gamescope installed without cap_sys_nice (apply sets it)"
+    else GS_STATE="stock gamescope (HDR games are always composited)"; fi
+    say "  HDR games scanned out in game mode : $GS_STATE"
+fi
+if xe_gpu; then
     if xevma_not_needed; then XEVMA_STATE="not needed on kernel $KVER (its xe driver allocates the rebind array with kvmalloc itself)"
     elif xevma_loaded; then XEVMA_STATE="loaded, $(xevma_handled)"
     elif xevma_ko_ok; then XEVMA_STATE="not loaded (big games can crash with \"out of memory\" after sleep)"
@@ -2084,10 +2149,17 @@ if [ "$MODE" = "--check" ]; then
         systemctl is-enabled -q oxp3-rapl-overlay.service 2>/dev/null || { say "  [diff] oxp3-rapl-overlay.service not enabled"; ok=0; }
     fi
     if igpu_without_hwmon; then
-        mango_bin_ok || { say "  [diff] patched mangoapp missing or differs (apply takes it from the release archive)"; ok=0; }
+        mango_bin_ok || { say "  [diff] patched mangoapp missing or differs (apply downloads it)"; ok=0; }
         same_content "$MANGO_LAUNCH" "$MANGO_LAUNCH_CONTENT" || { say "  [diff] mangoapp launcher missing or differs"; ok=0; }
         same_content "$MANGO_DROPIN" "$MANGO_DROPIN_CONTENT" || { say "  [diff] mangoapp user drop-in missing or differs"; ok=0; }
         mango_matches || say "  [info] SteamOS ships another mangohud than the patched build ($MANGO_FOR): the overlay uses the stock mangoapp"
+    fi
+    if xe_gpu; then
+        gs_bin_ok || { say "  [diff] patched gamescope missing or differs (apply downloads it)"; ok=0; }
+        if gs_bin_ok && ! gs_cap_ok; then say "  [diff] patched gamescope has no cap_sys_nice (apply sets it)"; ok=0; fi
+        same_content "$GS_LAUNCH" "$GS_LAUNCH_CONTENT" || { say "  [diff] gamescope launcher missing or differs"; ok=0; }
+        same_content "$GS_DROPIN" "$GS_DROPIN_CONTENT" || { say "  [diff] gamescope user drop-in missing or differs"; ok=0; }
+        gs_matches || say "  [info] SteamOS ships another gamescope than the patched build ($GS_FOR): game mode uses the stock gamescope"
     fi
     same_content "$AUDIO_SH" "$AUDIO_SH_CONTENT" || { say "  [diff] speaker route script missing or differs"; ok=0; }
     same_content "$AUDIO_UNIT" "$AUDIO_UNIT_CONTENT" || { say "  [diff] speaker route user unit missing or differs"; ok=0; }
@@ -2224,6 +2296,10 @@ if [ "$MODE" = "--revert" ]; then
     if [ -f "$RAPL_PY" ]; then sudo rm -f "$RAPL_PY"; say "  removed $RAPL_PY"; fi
     if [ -f "$MANGO_DROPIN" ]; then sudo rm -f "$MANGO_DROPIN"; sudo rmdir "$(dirname "$MANGO_DROPIN")" 2>/dev/null || true; user_systemctl daemon-reload; say "  removed $MANGO_DROPIN (stock mangoapp from the next overlay start)"; fi
     for _f in "$MANGO_LAUNCH" "$MANGO_BIN"; do [ -f "$_f" ] && { rm -f "$_f"; say "  removed $_f"; }; done
+    # the drop-in first: without it game mode finds /usr/bin/gamescope again
+    if [ -f "$GS_DROPIN" ]; then sudo rm -f "$GS_DROPIN"; sudo rmdir "$(dirname "$GS_DROPIN")" 2>/dev/null || true; user_systemctl daemon-reload; say "  removed $GS_DROPIN (stock gamescope from the next game-mode start)"; NEED_RELOGIN=1; fi
+    for _f in "$GS_LAUNCH" "$GS_BIN"; do [ -f "$_f" ] && { sudo rm -f "$_f"; say "  removed $_f"; }; done
+    sudo rmdir "$GS_DIR" "$(dirname "$GS_BIN")" 2>/dev/null || true
     if [ -f "$DMC_OVERRIDE" ]; then sudo rm -f "$DMC_OVERRIDE"; say "  removed $DMC_OVERRIDE (the packaged DMC loads after the reboot)"; NEED_REBOOT=1; fi
     if [ -f "$AUDIO_RESUME_UNIT" ]; then sudo systemctl disable oxp3-audio-resume.service 2>/dev/null || true; sudo rm -f "$AUDIO_RESUME_UNIT"; sudo systemctl daemon-reload; say "  removed $AUDIO_RESUME_UNIT"; fi
     if [ -f "$AUDIO_UNIT" ]; then user_systemctl disable --now oxp3-audio-route.service; rm -f "$AUDIO_UNIT"; user_systemctl daemon-reload; say "  removed $AUDIO_UNIT (no speaker route check any more)"; fi
@@ -2235,7 +2311,7 @@ if [ "$MODE" = "--revert" ]; then
     sudo rmdir "$ROOT_DIR" 2>/dev/null || true
     [ "$RO_INITIAL" = "enabled" ] && sudo steamos-readonly enable
     say "revert done."
-    if [ $NEED_REBOOT = 1 ]; then say "reboot required for the kernel parameter change to take effect."; elif [ $NEED_RELOGIN = 1 ]; then say "re-enter game mode to reload the lua."; fi
+    if [ $NEED_REBOOT = 1 ]; then say "reboot required for the kernel parameter change to take effect."; elif [ $NEED_RELOGIN = 1 ]; then say "re-enter game mode to load the changes."; fi
     exit 0
 fi
 
@@ -2343,6 +2419,10 @@ else
 fi
 say "  15) $XEVMA_KO + $XEVMA_UNIT (games survive waking from sleep)   $XEVMA_NOTE"
 say "  16) $XEHDR_KO + $XEHDR_UNIT (PQ HDR with Panel Replay)   $XEHDR_NOTE"
+if ! xe_gpu; then GS_NOTE="[SKIPPED: not an xe GPU]"
+elif ! gs_matches; then GS_NOTE="[SteamOS has $(pacman -Q gamescope 2>/dev/null || echo 'no gamescope package'), the build is for $GS_FOR: the launcher keeps the stock gamescope]"
+else GS_NOTE="[from the next game-mode start]"; fi
+say "  17) $GS_BIN (cap_sys_nice) + $GS_LAUNCH + $GS_DROPIN (HDR games scanned out without composition)   $GS_NOTE"
 if [ "$ASSUME_YES" != 1 ] && [ -t 0 ]; then read -r -p "  Continue? (y/N) " _ans; case "$_ans" in y|Y) ;; *) say "  cancelled."; exit 0 ;; esac; fi
 sudo -v
 
@@ -2692,16 +2772,15 @@ MANGO_OK=1; MANGO_RESTART=0
 if mango_bin_ok; then
     say "  [skip] $MANGO_BIN unchanged"
 elif [ -f "$SCRIPT_DIR/mangoapp-oxp3" ] && [ "$(sha256sum "$SCRIPT_DIR/mangoapp-oxp3" | cut -d' ' -f1)" = "$MANGO_SHA256" ]; then
-    install -m 755 "$SCRIPT_DIR/mangoapp-oxp3" "$MANGO_BIN"; say "  [write] $MANGO_BIN (from the release archive, sha256 verified)"; CHANGED=1; MANGO_RESTART=1
+    install -m 755 "$SCRIPT_DIR/mangoapp-oxp3" "$MANGO_BIN"; say "  [write] $MANGO_BIN (from next to this script, sha256 verified)"; CHANGED=1; MANGO_RESTART=1
 elif ! command -v curl >/dev/null 2>&1 || ! ip route 2>/dev/null | grep -q '^default'; then
     say "  [error] the patched mangoapp is not on this machine and there is no network to download it"; MANGO_OK=0
 else
-    say "  [run] downloading the release archive ($PKG_URL) ..."
+    say "  [run] downloading $OVL_URL/mangoapp ..."
     _tmp="$(mktemp -d "${TMPDIR:-/tmp}/oxp3-pkg.XXXXXX")"
-    if curl -fL --retry 3 --progress-bar -o "$_tmp/pkg.tar.gz" "$PKG_URL" \
-        && tar -xzf "$_tmp/pkg.tar.gz" -C "$_tmp" oxp3-fix/mangoapp-oxp3 \
-        && [ "$(sha256sum "$_tmp/oxp3-fix/mangoapp-oxp3" | cut -d' ' -f1)" = "$MANGO_SHA256" ]; then
-        install -m 755 "$_tmp/oxp3-fix/mangoapp-oxp3" "$MANGO_BIN"; say "  [write] $MANGO_BIN (sha256 verified)"; CHANGED=1; MANGO_RESTART=1
+    if curl -fL --retry 3 --progress-bar -o "$_tmp/mangoapp" "$OVL_URL/mangoapp" \
+        && [ "$(sha256sum "$_tmp/mangoapp" | cut -d' ' -f1)" = "$MANGO_SHA256" ]; then
+        install -m 755 "$_tmp/mangoapp" "$MANGO_BIN"; say "  [write] $MANGO_BIN (sha256 verified)"; CHANGED=1; MANGO_RESTART=1
     else
         say "  [error] download failed or the sha256 does not match"; MANGO_OK=0
     fi
@@ -2903,6 +2982,47 @@ else
     fi
 fi
 
+# e13. HDR games scanned out without composition: patched gamescope, started through a user drop-in (xe GPUs, step 17).
+#      Order: binary, capability, launcher, drop-in; until the drop-in exists game mode keeps /usr/bin/gamescope.
+if ! xe_gpu; then
+    say "  [skip] gamescope: not an xe GPU"
+else
+GS_OK=1; GS_CHANGED=0
+if gs_bin_ok; then
+    say "  [skip] $GS_BIN unchanged"
+elif [ -f "$SCRIPT_DIR/gamescope-oxp3" ] && [ "$(sha256sum "$SCRIPT_DIR/gamescope-oxp3" | cut -d' ' -f1)" = "$GS_SHA256" ]; then
+    root_install "$SCRIPT_DIR/gamescope-oxp3" "$GS_BIN" 755; say "  [write] $GS_BIN (from next to this script, sha256 verified)"; GS_CHANGED=1
+elif ! command -v curl >/dev/null 2>&1 || ! ip route 2>/dev/null | grep -q '^default'; then
+    say "  [error] the patched gamescope is not on this machine and there is no network to download it"; GS_OK=0
+else
+    say "  [run] downloading $OVL_URL/gamescope ..."
+    _tmp="$(mktemp -d "${TMPDIR:-/tmp}/oxp3-pkg.XXXXXX")"
+    if curl -fL --retry 3 --progress-bar -o "$_tmp/gamescope" "$OVL_URL/gamescope" \
+        && [ "$(sha256sum "$_tmp/gamescope" | cut -d' ' -f1)" = "$GS_SHA256" ]; then
+        root_install "$_tmp/gamescope" "$GS_BIN" 755; say "  [write] $GS_BIN (sha256 verified)"; GS_CHANGED=1
+    else
+        say "  [error] download failed or the sha256 does not match"; GS_OK=0
+    fi
+    rm -rf "$_tmp"
+fi
+if [ "$GS_OK" = 1 ]; then
+    # like the stock binary it needs cap_sys_nice (high GPU priority, nice); writing the file drops it
+    if gs_cap_ok; then
+        say "  [skip] $GS_BIN has cap_sys_nice"
+    else
+        sudo setcap cap_sys_nice=eip "$GS_BIN"; say "  [run] setcap cap_sys_nice=eip $GS_BIN"; GS_CHANGED=1
+    fi
+    if root_put_exec "$GS_LAUNCH" "$GS_LAUNCH_CONTENT"; then GS_CHANGED=1; fi
+    if sudo_put "$GS_DROPIN" "$GS_DROPIN_CONTENT"; then GS_CHANGED=1; fi
+    if [ "$GS_CHANGED" = 1 ]; then
+        CHANGED=1; NEED_RELOGIN=1
+        user_systemctl daemon-reload
+        say "  game mode runs the patched gamescope from its next start (switch to desktop and back, or reboot)"
+    fi
+    gs_matches || say "  [info] SteamOS ships another gamescope than the patched build ($GS_FOR): the launcher starts the stock gamescope until a matching build is released"
+fi
+fi
+
 [ -n "$MOD_TMP" ] && rm -rf "$MOD_TMP"
 
 # copies that root services used to run from ~/oxp3-fix: gone once no unit points at them any more
@@ -2926,7 +3046,7 @@ if [ $NEED_REBOOT = 1 ]; then
         case "$ans" in y|Y) sudo systemctl reboot ;; *) say "  please reboot later." ;; esac
     fi
 elif [ $NEED_RELOGIN = 1 ]; then
-    say "  re-enter game mode to load the lua (switch to desktop and back, or reboot)"
+    say "  re-enter game mode to load the changes (switch to desktop and back, or reboot)"
 else
     say "  no reboot needed."
 fi
