@@ -136,7 +136,7 @@ TESTED_KERNEL_PREFIX="7.3.9-valve"
 #   services run or load are kept root-owned in /var/lib/oxp3-fix:
 #     1) kernel param nvme.quirks=<VID:DID>:^simple_suspend (only for the Predator GM7 / 1dee:1602 SSD) - NVMe not
 #        resuming from s2idle; it turns off the simple suspend that ACPI StorageD3 selects, for this SSD only
-#     2) [removed 20261221] xe enable_dsb=0 - kernel 7.3 no longer floods the log with DSB errors; apply removes the file
+#     2) xe enable_dsb=0 - with the display state buffer the panel misses about one refresh per second in games
 #     3) gamescope known-display lua - HDR with PQ output while xehdrfix (step 16) is loaded, otherwise the gamma-2.2
 #        path (stock xe blanks or freezes the panel with PQ), plus registers the panel's real 30-144Hz continuous VRR so the Steam Performance
 #        panel's per-game refresh-rate selector actually has more than one option
@@ -237,7 +237,7 @@ FW_OLD_CACHE="$USER_HOME/.cache/oxp3-fix"      # its user-writable location up t
 GRUB_D_FILE=/etc/default/grub.d/oxp3-nvme.cfg
 SPLITLOCK_FILE=/etc/default/grub.d/oxp3-splitlock.cfg
 SLS_TRACE_DIR=/var/lib/steamos-log-submitter/pending/trace
-MODPROBE_FILE=/etc/modprobe.d/xe-oxp3.conf                   # old step 2 (xe enable_dsb=0), removed by apply
+MODPROBE_FILE=/etc/modprobe.d/xe-oxp3.conf
 LUA_DIR="$USER_HOME/.config/gamescope/scripts"
 LUA_HDR="$LUA_DIR/98-oxp3-oled-hdr.lua"
 LUA_NOHDR="$LUA_DIR/99-oxp3-nohdr.lua"
@@ -333,6 +333,14 @@ SPLITLOCK_CONTENT=$(cat <<'EOT'
 # queued by steamos-log-submitter). SteamOS does not slow split locks down anyway (kernel.split_lock_mitigate=0).
 # Revert: rm this file, run update-grub, reboot
 GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} split_lock_detect=off"
+EOT
+)
+
+MODPROBE_CONTENT=$(cat <<'EOT'
+# /etc/modprobe.d/xe-oxp3.conf  --  ONEXPLAYER 3 (Panther Lake, xe)
+# With the display state buffer (DSB) the panel misses about one refresh per second in games: a frame stays on for 28-36 ms.
+# Revert: sudo rm /etc/modprobe.d/xe-oxp3.conf && reboot
+options xe enable_dsb=0
 EOT
 )
 
@@ -1506,7 +1514,6 @@ klog() { printf '%s
 ' "$KLOG"; }
 dmc_loaded() { klog | sed -n "s|.*Finished loading DMC firmware $DMC_NAME (\(v[0-9.]*\)).*|\1|p" | tail -n1; }
 dmc_override_ours() { [ "$(sha256sum "$DMC_OVERRIDE" 2>/dev/null | cut -d' ' -f1)" = "$DMC_SHA256" ]; }
-old_modprobe_present() { grep -qx 'options xe enable_dsb=0' "$MODPROBE_FILE" 2>/dev/null; }
 # step 4: the i8042 keyboard (atkbd) as serio device and as /dev/input node
 atkbd_serio() { local d; for d in /sys/bus/serio/devices/*; do [ "$(basename "$(readlink -f "$d/driver" 2>/dev/null)")" = atkbd ] && { echo "$d"; return 0; }; done; return 1; }
 atkbd_event() { local e; for e in /sys/class/input/event*; do [ "$(basename "$(readlink -f "$e/device/device/driver" 2>/dev/null)")" = atkbd ] && { echo "/dev/input/${e##*/}"; return 0; }; done; return 1; }
@@ -1800,7 +1807,9 @@ if have_split_lock_detect; then
     SL_TRACES="$(sls_split_lock_traces)"
     say "  split-lock reports queued by steamos-log-submitter : $SL_TRACES   ('?' = needs sudo to read)"
 fi
-if old_modprobe_present; then say "  $MODPROBE_FILE : old xe enable_dsb=0 still present (apply removes it)"; fi
+XE_DSB="$(cat /sys/module/xe/parameters/enable_dsb 2>/dev/null || sudo -n cat /sys/module/xe/parameters/enable_dsb 2>/dev/null || echo '?')"
+say "  xe enable_dsb (running) : $XE_DSB   expected N or 0 ('?' = needs sudo to read)"
+if [ -f "$MODPROBE_FILE" ]; then say "  $MODPROBE_FILE : present"; else say "  $MODPROBE_FILE : missing"; fi
 if [ -f "$LUA_HDR" ]; then say "  HDR lua $LUA_HDR : present"; else say "  HDR lua : missing"; fi
 if [ -f "$LUA_NOHDR" ]; then say "  old nohdr lua $LUA_NOHDR : present (will be removed)"; fi
 say "  volume keys (atkbd force_release) : $(cat "$(atkbd_serio)/force_release" 2>/dev/null || echo '?')   expected 174,176 among them"
@@ -1891,7 +1900,7 @@ if [ "$MODE" = "--check" ]; then
         [ "$SL_OK" = 1 ] || { say "  [diff] kernel not running with split_lock_detect=off"; ok=0; }
         case "$SL_TRACES" in 0|'?') ;; *) say "  [diff] $SL_TRACES split-lock reports queued by steamos-log-submitter (apply removes them)"; ok=0 ;; esac
     fi
-    if old_modprobe_present; then say "  [diff] old $MODPROBE_FILE (xe enable_dsb=0) still present (apply removes it)"; ok=0; fi
+    same_content "$MODPROBE_FILE" "$MODPROBE_CONTENT" || { say "  [diff] modprobe file missing or differs"; ok=0; }
     same_content "$LUA_HDR" "$LUA_HDR_CONTENT" || { say "  [diff] HDR lua missing or differs"; ok=0; }
     if [ -f "$LUA_NOHDR" ]; then say "  [diff] old nohdr lua still present"; ok=0; fi
     if hwdb_has_volume_keys; then
@@ -2143,7 +2152,7 @@ fi
 hdr "Applying fixes (will ask for sudo password)"
 say "  will check and write as needed:"
 say "   1) $GRUB_D_FILE ($NVME_ARG) + update-grub   $(nvme_bug_present && echo "[SSD matches]" || echo "[SKIPPED: not the affected SSD; use --force-nvme]")"
-old_modprobe_present && say "   2) remove the old $MODPROBE_FILE (xe enable_dsb=0 is not needed on kernel 7.3)"
+say "   2) $MODPROBE_FILE (xe enable_dsb=0)"
 say "   3) $LUA_HDR (gamescope HDR lua) and remove 99-oxp3-nohdr.lua"
 say "   4) $VOLKEY_RULE (volume keys: atkbd force_release)$( [ -f "$VOLKEY_UNIT" ] && echo ', and remove the old oxp3-volkey-fix.service')   $(hwdb_has_volume_keys && echo "[SteamOS's hwdb covers them: no rule needed]")"
 say "   5) $IP_YAML + $IP_CAPMAP + enable inputplumber   $(! have_ip && echo "[SKIPPED: inputplumber missing]" || { ip_config_applies && echo "[inputplumber OK]" || echo "[InputPlumber $IP_VER: its own OXP3 config is used, only enable]"; })"
@@ -2269,11 +2278,15 @@ case "$SL_TRACES" in
 esac
 fi
 
-# d. old step 2: xe enable_dsb=0 is not needed on kernel 7.3 (no DSB errors with gamescope, VRR, HDR or sleep)
-if old_modprobe_present; then
-    sudo rm -f "$MODPROBE_FILE"; say "  [remove] $MODPROBE_FILE (xe enable_dsb=0; the DSB is used again after the reboot)"
-    CHANGED=1; NEED_REBOOT=1
+# d. modprobe.d (xe is not in the initramfs, so the file is enough)
+if same_content "$MODPROBE_FILE" "$MODPROBE_CONTENT"; then
+    say "  [skip] $MODPROBE_FILE unchanged"
+else
+    printf '%s\n' "$MODPROBE_CONTENT" | sudo tee "$MODPROBE_FILE" >/dev/null
+    say "  [write] $MODPROBE_FILE"
+    CHANGED=1
 fi
+case "$(sudo cat /sys/module/xe/parameters/enable_dsb 2>/dev/null)" in N|0) ;; *) NEED_REBOOT=1 ;; esac
 
 # e. gamescope lua
 mkdir -p "$LUA_DIR"
