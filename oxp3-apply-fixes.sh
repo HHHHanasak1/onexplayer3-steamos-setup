@@ -1,12 +1,14 @@
 #!/bin/bash
 # oxp3-steamos-fixes - ONEXPLAYER 3 (Intel Panther Lake) SteamOS fix pack
-# Version: 20261221       License: MIT (see LICENSE)     Author: HANA & Claude
+# Version: 20261224       License: MIT (see LICENSE)     Author: HANA & Claude
 # Tested on: SteamOS main 20261217.1000 (3.11.0), kernel 7.3.9-valve1-1-neptune-73, OXP3 BIOS 5.09,
 #            panel Samsung SDC AMS881KB01-0, SSD Predator GM7 1TB (Biwin/Maxio 1dee:1602)
 # v1.1.0: gamescope HDR lua now also registers real 30-144Hz dynamic_modegen (this panel has genuine
 #         continuous VRR; the v1.0.1 lua declared dynamic_refresh_rates but never shipped the
 #         matching dynamic_modegen function, so no extra Hz options ever actually appeared in the
 #         Steam Performance panel's per-game refresh-rate selector).
+# 20261224: step 2 (xe enable_dsb=0) is back. Without it the panel misses about one refresh per second in games; 20261221 had
+#         removed it after checking only for DSB errors in the log. Nothing else changed.
 # 20261221: new step 17, patched gamescope 3.17.2 (HDR games scanned out without composition). The patched gamescope
 #         and mangoapp (now also redrawing at most 30 times a second) are downloaded from the steamos-intel-overlay-
 #         fixes release instead of this repo's archive. Volume keys (step 4): a udev rule sets atkbd force_release instead
@@ -126,8 +128,8 @@
 #         the hid-oxp sysfs (driver pages 1-2 only, never raw hidraw); new --mcu-restore (DANGEROUS, explicit, confirmed)
 #         rewrites MCU button-table page 3 (Home 0x24 + factory-default 0x21/0x25-0x2B) to recover a Home/Xbox
 #         key that went silent after a foreign tool overwrote the MCU table.
-OXP3_FIXES_VERSION="20261114"
-TESTED_STEAMOS_BUILD="20261113.101"
+OXP3_FIXES_VERSION="20261224"
+TESTED_STEAMOS_BUILD="20261217.1000"
 TESTED_KERNEL_PREFIX="7.3.9-valve"
 # ============================================================================
 # ONEXPLAYER 3 fix re-applier  (SteamOS 3.10, Intel Panther Lake, xe)
@@ -303,7 +305,7 @@ GYRO_CONF=/etc/inputplumber/oxp3-gyro-steer.conf             # tuning, hot-reloa
 ACPI_IMG=/boot/acpi_override.img
 GRUB_IMU_FILE=/etc/default/grub.d/oxp3-imu.cfg
 GYRO_BIOS="5.09"                                             # the ACPI override is a patched copy of this BIOS's SSDT26
-PKG_URL="https://github.com/HHHHanasak1/onexplayer3-steamos-setup/releases/download/20261221/oxp3-fix.tar.gz"
+PKG_URL="https://github.com/HHHHanasak1/onexplayer3-steamos-setup/releases/download/20261224/oxp3-fix.tar.gz"
 IPF_PKG_URL="$PKG_URL"   # release archive holding the binary
 # patched gamescope and mangoapp (steps 17 and 10): release assets of https://github.com/HHHHanasak1/steamos-intel-overlay-fixes
 OVL_URL="https://github.com/HHHHanasak1/steamos-intel-overlay-fixes/releases/download/20261221"
